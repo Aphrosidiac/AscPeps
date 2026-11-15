@@ -22,6 +22,7 @@ import {
   getBankLedger,
   getMoneyOverview,
   getShareOut,
+  planShareOut,
   listSplitRules,
 } from '../../admin/admin-money.controller.js';
 import { fileReady, prepareFiling, shapeFiled } from './files.tools.js';
@@ -154,28 +155,41 @@ export const financeTools: AgentTool[] = [
   {
     name: 'ready_to_share',
     description:
-      'Orders whose profit is ready to go out (paid, delivered, costed, not shared yet), with each person\'s part and what Ascend keeps; plus what is not ready yet and why. Use before share_out_profit, and for "how much do I get", "dah boleh bagi profit?".',
+      'Orders whose profit is ready to go out (paid, delivered, costed, not shared yet), with each person\'s part and what Ascend keeps; plus what is not ready yet and why. notReady.notDeliveredYet carries every paid, costed order still waiting for delivery (paid pre-orders waiting for restock included) with its own totals; withPreOrders = ready + paid pre-orders (quote it for "including pre-orders"), withNotDelivered = ready + every order not delivered yet. Use before share_out_profit, and for "how much do I get", "dah boleh bagi profit?".',
     input_schema: { type: 'object', properties: {} },
     run: async ({ fastify }) => {
       const q: any = await getShareOut(fastify);
-      const people = new Map<string, number>();
-      let kept = 0;
-      for (const o of q.ready) for (const p of o.parts) {
-        if (p.kind === 'COMPANY') kept += p.amount ?? 0;
-        else people.set(p.name, (people.get(p.name) ?? 0) + (p.amount ?? 0));
-      }
+      const ready = sumParts(q.ready);
+      const waiting = sumParts(q.waiting.onTheWay);
+      const pre = q.waiting.onTheWay.filter((o: any) => o.orderType === 'PRE_ORDER');
+      const withPre = sumParts([...q.ready, ...pre]);
+      const both = sumParts([...q.ready, ...q.waiting.onTheWay]);
       return {
         orders: q.ready.map((o: any) => ({
           orderNumber: o.orderNumber,
+          orderType: o.orderType,
           profit: money(o.profit ?? 0),
-          parts: o.parts.map((p: any) => `${p.kind === 'COMPANY' ? 'Ascend keeps' : p.name} ${rm(p.amount ?? 0)}`).join(', '),
+          parts: partsLine(o.parts),
         })),
-        totals: { payTo: [...people].map(([name, amount]) => ({ name, amount: money(amount) })), ascendKeeps: money(kept) },
+        totals: { orders: q.ready.length, profit: money(ready.profit), payTo: ready.payTo, ascendKeeps: money(ready.kept) },
         notReady: {
           needsCosting: q.waiting.needsCosting.map((o: any) => o.orderNumber),
           splitNeedsFixing: q.waiting.needsSplit.map((o: any) => o.orderNumber),
-          notDeliveredYet: q.waiting.onTheWay.map((o: any) => o.orderNumber),
+          notDeliveredYet: {
+            note: 'Paid and costed, waiting for delivery. Left out of share_out_profit unless the operator names them or says to include them.',
+            preOrders: pre.map((o: any) => o.orderNumber),
+            orders: q.waiting.onTheWay.map((o: any) => ({
+              orderNumber: o.orderNumber,
+              orderType: o.orderType,
+              status: o.status,
+              profit: money(o.profit ?? 0),
+              parts: partsLine(o.parts),
+            })),
+            totals: { orders: q.waiting.onTheWay.length, profit: money(waiting.profit), payTo: waiting.payTo, ascendKeeps: money(waiting.kept) },
+          },
         },
+        withPreOrders: { orders: q.ready.length + pre.length, profit: money(withPre.profit), payTo: withPre.payTo, ascendKeeps: money(withPre.kept) },
+        withNotDelivered: { orders: q.ready.length + q.waiting.onTheWay.length, profit: money(both.profit), payTo: both.payTo, ascendKeeps: money(both.kept) },
       };
     },
   },
@@ -183,31 +197,31 @@ export const financeTools: AgentTool[] = [
   {
     name: 'share_out_profit',
     description:
-      'Pay each person their share of a set of orders FROM ASCEND\'S BANK, and mark those orders shared — one step. Ascend\'s own share stays in the bank. Leave orderRefs out to share every order that is ready (ready_to_share). Only for money actually going out now; for orders already settled by hand use set_profit_shared. Needs the operator\'s yes.',
+      'Pay each person their share of a set of orders FROM ASCEND\'S BANK, and mark those orders shared — one step. Ascend\'s own share stays in the bank. Leave orderRefs out to share every order that is ready (ready_to_share). Paid orders not delivered yet join only when the operator asks: "including pre-orders" = includePreOrders true (no orderRefs); every order not delivered yet = includeNotDelivered true. The card names the undelivered ones. The amounts on the approval card are exactly what will be paid: repeat those, never a total from an earlier reply. Only for money actually going out now; for orders already settled by hand use set_profit_shared. Needs the operator\'s yes.',
     write: true,
     destructive: true,
     input_schema: {
       type: 'object',
       properties: {
-        orderRefs: { type: 'array', items: { type: 'string' }, description: 'Order numbers. Omit = every ready order.' },
+        orderRefs: { type: 'array', items: { type: 'string' }, description: 'Order numbers, only when the operator named specific orders. Omit = every ready order (plus includePreOrders / includeNotDelivered).' },
+        includePreOrders: { type: 'boolean', description: 'With orderRefs omitted: the ready orders plus every paid, costed PRE-ORDER waiting for restock. For "including pre-orders".' },
+        includeNotDelivered: { type: 'boolean', description: 'With orderRefs omitted: the ready orders plus EVERY paid, costed order not delivered yet (pre-orders and shipped orders). Only when the operator asked for all of them.' },
         occurredAt: { type: 'string', description: 'YYYY-MM-DD the money went out. Defaults to today.' },
         note: { type: 'string', description: 'e.g. "October"' },
       },
     },
     summarize: async (ctx, input) => {
-      const ids = await shareOutIds(ctx, input.orderRefs);
-      const q: any = await getShareOut(ctx.fastify);
-      const people = new Map<string, number>();
-      let kept = 0;
-      for (const o of q.ready.filter((o: any) => ids.includes(o.id))) for (const p of o.parts) {
-        if (p.kind === 'COMPANY') kept += p.amount ?? 0;
-        else people.set(p.name, (people.get(p.name) ?? 0) + (p.amount ?? 0));
-      }
-      const pays = [...people].filter(([, a]) => a > 0).map(([n, a]) => `${n} ${rm(a)}`).join(' and ');
-      return `pay ${pays || 'nobody'} from Ascend's bank for ${ids.length} order${ids.length === 1 ? '' : 's'}${kept ? ` (Ascend keeps ${rm(kept)})` : ''}`;
+      const plan = await planShareOut(ctx.fastify, await shareOutIds(ctx, input));
+      const pays = [...plan.perPerson.values()].filter((p) => p.amount > 0).map((p) => `${p.name} ${rm(p.amount)}`).join(' and ');
+      const n = plan.ids.length;
+      const early = plan.notDelivered.length
+        ? ` — ${plan.notDelivered.length} of them not delivered yet (${plan.notDelivered.map((o) => `${o.orderNumber}${o.orderType === 'PRE_ORDER' ? ' pre-order' : ''}`).join(', ')})`
+        : '';
+      return `pay ${pays || 'nobody'} from Ascend's bank for ${n} order${n === 1 ? '' : 's'}, profit ${rm(plan.profit)}${plan.kept ? ` (Ascend keeps ${rm(plan.kept)})` : ''}${early}`;
     },
     run: async (ctx, input) => {
-      const ids = await shareOutIds(ctx, input.orderRefs);
+      const ids = await shareOutIds(ctx, input);
+      const plan = await planShareOut(ctx.fastify, ids);
       const r: any = await createShareOut(
         ctx.fastify,
         { orderIds: ids, occurredAt: parseDate(input.occurredAt ?? 'today', false), note: input.note ?? null },
@@ -216,8 +230,10 @@ export const financeTools: AgentTool[] = [
       return {
         shareOutId: r.runId,
         orders: r.orders,
+        profit: money(plan.profit),
         paid: r.payouts.map((p: any) => ({ name: p.name, amount: money(p.amount) })),
         ascendKept: money(r.kept),
+        ...(plan.notDelivered.length ? { notDeliveredYet: plan.notDelivered.map((o) => o.orderNumber) } : {}),
         bankBalanceAfter: r.bankBalance === null ? null : money(r.bankBalance),
         ...(r.warning ? { warning: r.warning } : {}),
       };
@@ -621,12 +637,48 @@ export const financeTools: AgentTool[] = [
   },
 ];
 
-/** Every ready order, or the named ones (each must be ready). */
-async function shareOutIds(ctx: any, refs: string[] | undefined): Promise<string[]> {
-  if (!refs?.length) {
+/** Each person's total, Ascend's part and the profit across these orders. */
+function sumParts(orders: any[]) {
+  const people = new Map<string, number>();
+  let kept = 0;
+  let profit = 0;
+  for (const o of orders) {
+    profit += o.profit ?? 0;
+    for (const p of o.parts) {
+      if (p.kind === 'COMPANY') kept += p.amount ?? 0;
+      else people.set(p.name, (people.get(p.name) ?? 0) + (p.amount ?? 0));
+    }
+  }
+  return { profit, kept, payTo: [...people].map(([name, amount]) => ({ name, amount: money(amount) })) };
+}
+
+const partsLine = (parts: any[]) => parts.map((p: any) => `${p.kind === 'COMPANY' ? 'Ascend keeps' : p.name} ${rm(p.amount ?? 0)}`).join(', ');
+
+/**
+ * Every ready order (plus every paid, costed one not delivered yet, when asked),
+ * or the named ones. Named orders are taken as named: planShareOut refuses the
+ * ones that can't be shared and the card lists the ones not delivered yet.
+ */
+async function shareOutIds(
+  ctx: any,
+  input: { orderRefs?: unknown; includePreOrders?: unknown; includeNotDelivered?: unknown }
+): Promise<string[]> {
+  const refs = Array.isArray(input.orderRefs) ? input.orderRefs.map((r) => String(r).trim()).filter(Boolean) : [];
+  if (!refs.length) {
     const q: any = await getShareOut(ctx.fastify);
-    if (!q.ready.length) throw new Error('Nothing is ready to share — orders join once paid, delivered and costed.');
-    return q.ready.map((o: any) => o.id);
+    const yes = (v: unknown) => v === true || v === 'true';
+    const extra = yes(input.includeNotDelivered)
+      ? q.waiting.onTheWay
+      : yes(input.includePreOrders)
+        ? q.waiting.onTheWay.filter((o: any) => o.orderType === 'PRE_ORDER')
+        : [];
+    const ids = [...q.ready, ...extra].map((o: any) => o.id);
+    if (!ids.length) {
+      throw new Error(
+        'Nothing to share — orders join once paid, delivered and costed. Paid pre-orders join with includePreOrders, every undelivered order with includeNotDelivered, when the operator asks.'
+      );
+    }
+    return ids;
   }
   const ids: string[] = [];
   for (const ref of refs) ids.push((await resolveOrder(ctx.prisma, String(ref).trim())).id);

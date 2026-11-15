@@ -228,6 +228,26 @@ export const CLAIMS_CHANGE =
 export const CLAIMS_COMPLETION =
   /\b(has|have|had)\s+been\s+(deleted|removed|updated|changed|cancelled|canceled|restored|created|added|saved|paid|refunded|published)\b|\b(i(?:'ve| have)\s+(?:now\s+)?(?:deleted|removed|updated|changed|cancelled|canceled|restored|created|added|saved|published))\b|^\s*(done|all done|all set|all sorted)[\s.,!—-]/i;
 
+/**
+ * CLAIMS_COMPLETION, minus the negated ones. "Nothing has been paid out yet"
+ * and "none of them have been shared" are the truth about a parked change,
+ * and replacing them with "I haven't made that change" turned a plain read
+ * into a refusal (Ascend MY group replay, 15 Nov 2026). A negation earlier in
+ * the same clause, or a "yet" right after, drops that match.
+ */
+export function claimsCompletion(text: string): boolean {
+  const re = new RegExp(CLAIMS_COMPLETION.source, 'gi');
+  for (const m of text.matchAll(re)) {
+    const at = m.index ?? 0;
+    const clause = text.slice(Math.max(0, at - 60), at).split(/[.,!?\n;:—]/).pop() ?? '';
+    const after = text.slice(at + m[0].length, at + m[0].length + 16);
+    if (/\b(nothing|not|no|never|none|neither)\b|n['’]t\b/i.test(clause)) continue;
+    if (/^\s*(out\s+|over\s+)?yet\b/i.test(after)) continue;
+    return true;
+  }
+  return false;
+}
+
 // "Noted for good", "I'll remember that", "saved to memory", "from now on I'll
 // …": a promise that only holds if the memory tool wrote something.
 export const CLAIMS_MEMORY =
@@ -833,7 +853,7 @@ async function runTurn(fastify: FastifyInstance, run: Run, outcome: TurnOutcome)
         text = `${text.trim()}\n\n${actor.canWrite ? "(I haven't actually saved that to memory yet — say \"remember it\" and I will.)" : "(I can't save that to memory — this operator has read-only access.)"}`;
       }
       const aboutBrowsing = browsed > 0 && writesMade.size === 0 && !CLAIMS_CHANGE.test(text);
-      if (!writesSucceeded.length && !filesSent.length && !aboutBrowsing && CLAIMS_COMPLETION.test(text)) {
+      if (!writesSucceeded.length && !filesSent.length && !aboutBrowsing && claimsCompletion(text)) {
         fastify.log.warn({ threadId: run.threadId, reply: text.slice(0, 200) }, 'agent claimed a completed action with no successful write tool — reply replaced');
         // "All set!" about something that is still waiting for a yes is the
         // same lie in a different tense; the replacement says what is true.

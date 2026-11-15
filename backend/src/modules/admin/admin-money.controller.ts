@@ -22,6 +22,7 @@ import { bankFlows, loadBank } from '../../utils/bank.js';
 import { loadSplitRules, ruleAt, sortShares } from '../../utils/split-rules.js';
 import { loadFinanceInput } from './admin-finance.controller.js';
 import { syncAffiliateOrders } from '../../utils/affiliate.js';
+import { orderType } from '../../utils/preorder.js';
 
 const moneyCents = z.number().int().min(1).max(1_000_000_000);
 
@@ -74,6 +75,7 @@ async function loadShareable(fastify: FastifyInstance, where: Record<string, unk
     select: {
       id: true, orderNumber: true, customerName: true, status: true, paymentStatus: true, paidAt: true, createdAt: true,
       total: true, gatewayFee: true, affiliateCommission: true, refundedAmount: true, stockRestored: true, profitShared: true, payoutRunId: true,
+      isPreorder: true, groupBuyId: true,
       items: { select: { quantity: true, unitCost: true, unitPrice: true } },
       extraCosts: { select: { amount: true } },
       profitShares: { select: { partnerId: true, name: true, shareBps: true, partner: { select: { name: true, kind: true } } } },
@@ -98,6 +100,7 @@ async function loadShareable(fastify: FastifyInstance, where: Record<string, unk
       id: o.id,
       orderNumber: o.orderNumber,
       customerName: o.customerName,
+      orderType: orderType(o),
       status: o.status,
       paymentStatus: o.paymentStatus,
       paidAt: o.paidAt ?? o.createdAt,
@@ -128,7 +131,15 @@ export async function getShareOut(fastify: FastifyInstance) {
     needsCosting: open.filter((o) => !o.costed).map((o) => ({ id: o.id, orderNumber: o.orderNumber, paidAt: o.paidAt })),
     onTheWay: open
       .filter((o) => o.costed && !o.settled && splitOk(o))
-      .map((o) => ({ id: o.id, orderNumber: o.orderNumber, status: o.status, paidAt: o.paidAt })),
+      .map((o) => ({
+        id: o.id,
+        orderNumber: o.orderNumber,
+        orderType: o.orderType,
+        status: o.status,
+        paidAt: o.paidAt,
+        profit: o.profit,
+        parts: o.parts,
+      })),
   };
 
   const runs = await fastify.prisma.payoutRun.findMany({
@@ -161,9 +172,15 @@ export async function getShareOut(fastify: FastifyInstance) {
  * orders shared — one step, one transaction. Ascend's part is not paid to
  * anyone: it is what stays.
  */
-export async function createShareOut(fastify: FastifyInstance, body: unknown, actor: string | null) {
-  const data = shareOutSchema.parse(body);
-  const ids = [...new Set(data.orderIds)];
+/**
+ * What a share-out of these orders pays, worked out exactly as createShareOut
+ * will pay it — the approval card and the payout must never disagree. Throws
+ * the same refusals. `notDelivered` names the orders going out before they
+ * are delivered (a paid pre-order waiting for restock, a shipped order), so
+ * whoever approves sees them.
+ */
+export async function planShareOut(fastify: FastifyInstance, orderIds: string[], outsideSystem = false) {
+  const ids = [...new Set(orderIds)];
   const orders = await loadShareable(fastify, { id: { in: ids } });
 
   const missing = ids.filter((id) => !orders.some((o) => o.id === id));
@@ -176,7 +193,7 @@ export async function createShareOut(fastify: FastifyInstance, body: unknown, ac
 
   const perPerson = new Map<string, { name: string; amount: number }>();
   let kept = 0;
-  if (!data.outsideSystem) {
+  if (!outsideSystem) {
     const notReady = orders.filter((o) => !o.costed || o.parts.length === 0);
     if (notReady.length) {
       throw {
@@ -203,6 +220,20 @@ export async function createShareOut(fastify: FastifyInstance, body: unknown, ac
       };
     }
   }
+
+  return {
+    ids,
+    orders,
+    perPerson,
+    kept,
+    profit: orders.reduce((sum, o) => sum + (o.profit ?? 0), 0),
+    notDelivered: orders.filter((o) => !o.settled).map((o) => ({ orderNumber: o.orderNumber, orderType: o.orderType, status: o.status })),
+  };
+}
+
+export async function createShareOut(fastify: FastifyInstance, body: unknown, actor: string | null) {
+  const data = shareOutSchema.parse(body);
+  const { ids, orders, perPerson, kept } = await planShareOut(fastify, data.orderIds, !!data.outsideSystem);
 
   const occurredAt = data.occurredAt ?? new Date();
   const run = await fastify.prisma.$transaction(async (tx) => {

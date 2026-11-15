@@ -150,8 +150,8 @@ export interface ValidationOutcome {
   error?: string;
 }
 
-// A model that writes `"limit": "5"` or `"active": "true"` meant the number
-// and the boolean; bouncing the whole call for that would be pedantry paid
+// A model that writes `"limit": "5"`, `"active": "true"` or `"ids": "[…]"`
+// meant the number, the boolean and the list; bouncing the whole call for that would be pedantry paid
 // for in latency. Top-level scalars are nudged to the declared type before
 // validation — anything deeper, or anything that does not parse cleanly, is
 // left for the schema to reject.
@@ -164,6 +164,17 @@ function coerceScalars(schema: Record<string, any>, input: Record<string, unknow
     if (typeof v !== 'string') continue;
     if ((want === 'number' || want === 'integer') && /^-?\d+(\.\d+)?$/.test(v.trim())) out[k] = Number(v);
     else if (want === 'boolean' && /^(true|false)$/i.test(v.trim())) out[k] = v.trim().toLowerCase() === 'true';
+    // A list written as a JSON string ("[\"ASC2611/0001\", …]"): bounced, the
+    // model resent the same string, hit the repeat breaker and fell back to
+    // quoting an expired card's numbers (Ascend MY group, 15 Nov 2026).
+    else if (want === 'array' && v.trim().startsWith('[')) {
+      try {
+        const parsed = JSON.parse(v);
+        if (Array.isArray(parsed)) out[k] = parsed;
+      } catch {
+        /* left for the schema to reject */
+      }
+    }
   }
   return out;
 }

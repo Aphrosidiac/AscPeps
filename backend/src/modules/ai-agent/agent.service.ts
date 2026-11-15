@@ -15,7 +15,7 @@ import { env } from '../../config/env.js';
 // same as before; a WhatsApp thread shows on the Assistant page like any
 // other, read-only, with the same cards and the same undo.
 
-export { CLAIMS_COMPLETION } from './core/run.js';
+export { CLAIMS_COMPLETION, claimsCompletion } from './core/run.js';
 
 export interface InboundMessage {
   // 'dm' | 'group'

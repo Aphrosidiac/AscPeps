@@ -591,9 +591,20 @@ that is Fakhrul 35 / Asywa 45 / Ascend 20, and Ascend's share stays in the bank.
 
 - `ready_to_share` lists the paid, delivered, costed orders not shared out yet,
   each person's part and what Ascend keeps, and what is not ready and why.
+  Paid, costed orders still waiting for delivery come with their own amounts
+  (`notReady.notDeliveredYet`, pre-orders listed apart), plus two combined
+  totals: `withPreOrders` (ready + paid pre-orders) and `withNotDelivered`
+  (ready + every undelivered order).
 - `share_out_profit` pays each person their part from the bank and marks the
-  orders shared in one step (approval card names who gets what). Omit
-  `orderRefs` to share everything ready. `undo_share_out` takes it back.
+  orders shared in one step. Omit `orderRefs` to share everything ready;
+  `includePreOrders` adds the paid pre-orders ("including pre-orders"),
+  `includeNotDelivered` every undelivered order. The approval card is worked
+  out by `planShareOut` — the same function the payout uses — so its amounts
+  are what will be paid, and it names every order going out before delivery.
+  (15 Nov 2026: the card for 19 orders summed only the 5 delivered ones,
+  RM 637.20 / RM 495.60, while the payout would have paid all 19 —
+  RM 1,790.77 / RM 1,392.83.) `undo_share_out` takes it back.
+  Check: `npx tsx scripts/check-share-out-card.ts` against a local copy of prod.
 - `set_profit_shared` is now only for orders settled **outside** the system:
   it puts them in a "shared by hand" run with no payouts. An unpaid order is
   refused (there is no profit to share), and an order that went out in a real
