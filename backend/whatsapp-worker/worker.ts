@@ -23,7 +23,7 @@
  */
 import Fastify from 'fastify'
 import Redis from 'ioredis'
-import { makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, downloadMediaMessage } from 'baileys'
+import { makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, fetchLatestWaWebVersion, downloadMediaMessage } from 'baileys'
 type WASocket = ReturnType<typeof makeWASocket>
 import * as QRCode from 'qrcode'
 import path from 'path'
@@ -365,6 +365,36 @@ function selfIds(): string[] {
   return ids
 }
 
+type WaVersion = [number, number, number]
+
+/**
+ * The WhatsApp Web build this worker announces at login. WhatsApp refuses a
+ * build it has retired with a 405 on every attempt, so the number has to
+ * follow the live site, not the library: Baileys pins one in its repo and
+ * only moves it on a release (1 Dec 2026: the pin was retired with no release
+ * since July, and the worker stayed down until this read the live one).
+ *
+ * Order: WA_WEB_VERSION (a manual pin, "2.3000.x"), the build web.whatsapp.com
+ * is serving now, Baileys' pin, then the one bundled with the installed copy.
+ * Neither fetch throws: a failed one answers isLatest false with the bundled
+ * number.
+ */
+async function resolveWaVersion(): Promise<{ version: WaVersion; source: string }> {
+  const pinned = (process.env.WA_WEB_VERSION || '').trim()
+  if (/^\d+\.\d+\.\d+$/.test(pinned)) {
+    return { version: pinned.split('.').map(Number) as WaVersion, source: 'WA_WEB_VERSION' }
+  }
+  try {
+    const live = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10_000) })
+    if (live.isLatest) return { version: live.version as WaVersion, source: 'live web.whatsapp.com' }
+  } catch {}
+  try {
+    const lib = await fetchLatestBaileysVersion({ signal: AbortSignal.timeout(10_000) })
+    return { version: lib.version as WaVersion, source: lib.isLatest ? 'baileys pin' : 'bundled' }
+  } catch {}
+  return { version: [2, 3000, 1015901307], source: 'hard-coded fallback' }
+}
+
 async function connectWhatsApp() {
   if (connecting || stopped) return
   connecting = true
@@ -379,13 +409,8 @@ async function connectWhatsApp() {
     fs.mkdirSync(SESSION_DIR, { recursive: true })
     const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR)
 
-    let version: [number, number, number]
-    try {
-      const res = await fetchLatestBaileysVersion()
-      version = res.version
-    } catch {
-      version = [2, 3000, 1015901307]
-    }
+    const { version, source } = await resolveWaVersion()
+    console.log(`[worker] WhatsApp Web version ${version.join('.')} (${source})`)
 
     sock = makeWASocket({
       version,
