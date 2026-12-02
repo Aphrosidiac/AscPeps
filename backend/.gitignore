@@ -1,3 +1,4 @@
 
 # baileys multi-file auth state — device credentials, never commit
 whatsapp-session/
+whatsapp-logouts.jsonl

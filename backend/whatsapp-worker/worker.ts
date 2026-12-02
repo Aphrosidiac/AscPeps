@@ -23,7 +23,7 @@
  */
 import Fastify from 'fastify'
 import Redis from 'ioredis'
-import { makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, fetchLatestWaWebVersion, downloadMediaMessage } from 'baileys'
+import { makeWASocket, useMultiFileAuthState, DisconnectReason, DEFAULT_CONNECTION_CONFIG, fetchLatestWaWebVersion, downloadMediaMessage } from 'baileys'
 type WASocket = ReturnType<typeof makeWASocket>
 import * as QRCode from 'qrcode'
 import path from 'path'
@@ -321,7 +321,9 @@ setInterval(() => {
   downAlertSentAt = Date.now()
   const detail = stopped
     ? 'Worker has GIVEN UP reconnecting (no saved session — a QR re-scan is required).'
-    : `Still retrying (attempt ${reconnectAttempts}). No messages are being read.`
+    : hasPairedSession()
+      ? `Still retrying (attempt ${reconnectAttempts}). No messages are being read.`
+      : 'There is no linked device: a QR is waiting to be scanned in Admin → Agent. No messages are being read.'
   emitAlert('DOWN', `WhatsApp disconnected for ${fmtDuration(downFor)}. ${detail}`).catch(() => {})
 }, 60_000).unref()
 
@@ -367,33 +369,124 @@ function selfIds(): string[] {
 
 type WaVersion = [number, number, number]
 
+// Kept inside the session folder on purpose: it describes that one linked
+// device, and it must disappear with it when the session is wiped.
+const VERSION_FILE = path.join(SESSION_DIR, 'wa-web-version.json')
+// Outside the session folder: this is the record of sessions that were wiped.
+const LOGOUT_LOG = path.resolve(process.cwd(), 'whatsapp-logouts.jsonl')
+
+interface SessionVersion {
+  version: WaVersion
+  source: string
+  /** First successful login of this linked device with any version. */
+  pairedAt: string
+  /** First successful login with THIS version. */
+  since: string
+}
+
+function readSessionVersion(): SessionVersion | null {
+  try {
+    const v = JSON.parse(fs.readFileSync(VERSION_FILE, 'utf-8'))
+    if (Array.isArray(v?.version) && v.version.length === 3 && v.version.every((n: unknown) => Number.isInteger(n))) return v
+  } catch {}
+  return null
+}
+
+// What this process announced on its current/last connect, and whether
+// WhatsApp has refused the session's own version (405) so the next attempt
+// must move to the live one.
+let announced: { version: WaVersion; source: string } | null = null
+let versionRetired = false
+
 /**
- * The WhatsApp Web build this worker announces at login. WhatsApp refuses a
- * build it has retired with a 405 on every attempt, so the number has to
- * follow the live site, not the library: Baileys pins one in its repo and
- * only moves it on a release (1 Dec 2026: the pin was retired with no release
- * since July, and the worker stayed down until this read the live one).
+ * The WhatsApp Web build this worker announces at login.
  *
- * Order: WA_WEB_VERSION (a manual pin, "2.3000.x"), the build web.whatsapp.com
- * is serving now, Baileys' pin, then the one bundled with the installed copy.
- * Neither fetch throws: a failed one answers isLatest false with the bundled
- * number.
+ * Two failures shaped this, one each way:
+ *
+ *  - 1 Dec 2026, too old: WhatsApp retired the build Baileys had pinned since
+ *    July and answered every login 405 for five hours. So the number cannot
+ *    be left to the library alone.
+ *  - 1–2 Dec 2026, too fresh: the fix for that read the live build from
+ *    web.whatsapp.com on EVERY connect. That build moves several times a day,
+ *    so each routine reconnect announced a different number from the one the
+ *    device had paired with — and WhatsApp removed the linked device
+ *    (401 device_removed) on the first such reconnect, three times out of
+ *    three, 5–7 hours after each re-scan. Through November the same library
+ *    reconnected 46 times on one constant number without a single logout.
+ *    That is a correlation, not a proven mechanism (other Baileys users kept
+ *    their sessions across one version jump), which is why every logout is
+ *    now also written to whatsapp-logouts.jsonl with both numbers.
+ *
+ * So: a linked device keeps the number it last logged in with, for as long as
+ * WhatsApp accepts it. It only moves when WhatsApp says the number is retired
+ * (405), and then to the live one.
+ *
+ * Order: WA_WEB_VERSION (a manual pin, "2.3000.x"); the number this session
+ * last logged in with; for a new pairing the build bundled with the installed
+ * Baileys (the one its maintainers ship and every other Baileys client
+ * announces); the live build only after a 405. fetchLatestWaWebVersion does
+ * not throw: a failed fetch answers isLatest false with the bundled number.
  */
 async function resolveWaVersion(): Promise<{ version: WaVersion; source: string }> {
   const pinned = (process.env.WA_WEB_VERSION || '').trim()
   if (/^\d+\.\d+\.\d+$/.test(pinned)) {
     return { version: pinned.split('.').map(Number) as WaVersion, source: 'WA_WEB_VERSION' }
   }
-  try {
-    const live = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10_000) })
-    if (live.isLatest) return { version: live.version as WaVersion, source: 'live web.whatsapp.com' }
-  } catch {}
-  try {
-    const lib = await fetchLatestBaileysVersion({ signal: AbortSignal.timeout(10_000) })
-    return { version: lib.version as WaVersion, source: lib.isLatest ? 'baileys pin' : 'bundled' }
-  } catch {}
-  return { version: [2, 3000, 1015901307], source: 'hard-coded fallback' }
+  if (versionRetired) {
+    try {
+      const live = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10_000) })
+      if (live.isLatest) return { version: live.version as WaVersion, source: 'live web.whatsapp.com, after a 405' }
+    } catch {}
+    console.error('[worker] WhatsApp refused the version (405) and the live one could not be read — retrying with the same number')
+  }
+  const session = hasPairedSession() ? readSessionVersion() : null
+  if (session) return { version: session.version, source: `kept since ${session.since}` }
+  return { version: DEFAULT_CONNECTION_CONFIG.version as WaVersion, source: 'bundled with Baileys' }
 }
+
+// Called on every successful login. The number is only ever recorded AFTER
+// WhatsApp accepted it, so a refused one can never become the session's own.
+function rememberSessionVersion() {
+  if (!announced) return
+  const now = new Date().toISOString()
+  const prev = readSessionVersion()
+  const same = !!prev && prev.version.join('.') === announced.version.join('.')
+  if (same) return
+  const next: SessionVersion = {
+    version: announced.version,
+    source: announced.source,
+    pairedAt: prev?.pairedAt ?? now,
+    since: now,
+  }
+  try {
+    fs.writeFileSync(VERSION_FILE, JSON.stringify(next, null, 2))
+    if (prev) console.log(`[worker] session moved from WhatsApp Web ${prev.version.join('.')} to ${next.version.join('.')}`)
+  } catch (err: any) {
+    console.error('[worker] could not record the session version:', err?.message)
+  }
+}
+
+// Why WhatsApp ended the stream, as it said it: "device_removed", "replaced"…
+function conflictType(error: any): string | null {
+  const node = error?.data
+  const child = Array.isArray(node?.content) ? node.content.find((c: any) => c?.tag === 'conflict') : null
+  return child?.attrs?.type ?? (node?.tag === 'conflict' ? node?.attrs?.type : null) ?? node?.attrs?.type ?? null
+}
+
+interface LogoutRecord {
+  at: string
+  reason: string
+  /** Hours the linked device lived, from its first login to this logout. */
+  livedHours: number | null
+  pairedAt: string | null
+  sessionVersion: string | null
+  announcedVersion: string | null
+  /** Whether WhatsApp had accepted this login before removing the device. */
+  afterOpen: boolean
+  previousClose: { code: number | string | null; secondsAgo: number } | null
+}
+let lastLogout: LogoutRecord | null = null
+let lastClose: { code: number | string | null; at: number } | null = null
 
 async function connectWhatsApp() {
   if (connecting || stopped) return
@@ -410,7 +503,9 @@ async function connectWhatsApp() {
     const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR)
 
     const { version, source } = await resolveWaVersion()
+    announced = { version, source }
     console.log(`[worker] WhatsApp Web version ${version.join('.')} (${source})`)
+    let opened = false
 
     sock = makeWASocket({
       version,
@@ -442,6 +537,9 @@ async function connectWhatsApp() {
         reconnectAttempts = 0
         connectedPhone = selfNumber()
         console.log(`[worker] WhatsApp connected as +${connectedPhone}`)
+        opened = true
+        versionRetired = false
+        rememberSessionVersion()
 
         if (disconnectedSince !== null) lastDowntimeMs = Date.now() - disconnectedSince
         disconnectedSince = null
@@ -474,12 +572,55 @@ async function connectWhatsApp() {
         if (stopped) return
 
         const code = (lastDisconnect?.error as any)?.output?.statusCode
+        const previousClose = lastClose
+        lastClose = { code: code ?? null, at: Date.now() }
+
         if (code === DisconnectReason.loggedOut) {
-          console.log('[worker] WhatsApp logged out — session cleared, manual re-scan required')
+          // Read BEFORE the wipe: the session folder is the only place that
+          // knows how long this linked device lived and what it logged in with.
+          const wasPaired = hasPairedSession()
+          const session = readSessionVersion()
+          const record: LogoutRecord = {
+            at: new Date().toISOString(),
+            reason: conflictType(lastDisconnect?.error) ?? String((lastDisconnect?.error as any)?.message ?? 'logged out'),
+            livedHours: session ? Math.round(((Date.now() - Date.parse(session.pairedAt)) / 3_600_000) * 10) / 10 : null,
+            pairedAt: session?.pairedAt ?? null,
+            sessionVersion: session ? session.version.join('.') : null,
+            announcedVersion: announced ? announced.version.join('.') : null,
+            afterOpen: opened,
+            previousClose: previousClose
+              ? { code: previousClose.code, secondsAgo: Math.round((Date.now() - previousClose.at) / 1000) }
+              : null,
+          }
+          console.log(`[worker] WhatsApp logged out (${record.reason}) — session cleared, manual re-scan required ${JSON.stringify(record)}`)
           try { fs.rmSync(SESSION_DIR, { recursive: true, force: true }) } catch {}
           reconnectAttempts = 0
           reconnectTimer = setTimeout(() => { reconnectTimer = null; connectWhatsApp().catch(console.error) }, 3000)
+
+          // An unpaired socket closing with 401 is noise; a paired device
+          // being removed is the one outage nothing here can retry out of.
+          // It used to be announced ten minutes late and as "still retrying",
+          // which is the opposite of what is true: nothing happens until
+          // someone scans. Say so at once.
+          if (wasPaired) {
+            lastLogout = record
+            try { fs.appendFileSync(LOGOUT_LOG, JSON.stringify(record) + '\n') } catch {}
+            downAlertSentAt = Date.now()
+            const lived = record.livedHours === null ? '' : ` after ${record.livedHours} h`
+            emitAlert(
+              'DOWN',
+              `WhatsApp removed this linked device (${record.reason})${lived}. Nothing reconnects by itself: open Admin → Agent and scan the QR with the business phone. ` +
+                `A QR is offered for about 20 minutes, then press Start for a new one.`
+            ).catch(() => {})
+          }
           return
+        }
+
+        // WhatsApp retired the number this session logs in with. The session
+        // itself is still good: move to the live build on the next attempt.
+        if (code === 405 && !versionRetired) {
+          versionRetired = true
+          console.log(`[worker] WhatsApp refused Web version ${announced?.version.join('.')} (405) — next attempt reads the live one`)
         }
 
         scheduleReconnect(code)
@@ -749,6 +890,11 @@ app.get('/status', async () => ({
   downSeconds: disconnectedSince ? Math.round((Date.now() - disconnectedSince) / 1000) : null,
   downAlertSentAt,
   lastDowntimeMs,
+  // The number announced on the current/last connect, the one this linked
+  // device is held to, and the last time WhatsApp removed a device.
+  waVersion: announced ? { version: announced.version.join('.'), source: announced.source } : null,
+  sessionVersion: readSessionVersion(),
+  lastLogout,
   alertChannels: {
     telegram: !!(ALERT_TELEGRAM_BOT_TOKEN && ALERT_TELEGRAM_CHAT_ID),
     webhook: !!ALERT_WEBHOOK_URL,
