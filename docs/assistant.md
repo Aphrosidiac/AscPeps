@@ -115,6 +115,12 @@ WhatsApp confirmations.
    with their tools; `CORE_TOOL_NAMES` are always there, including the money
    reads (`run_report_query`, `describe_database`, `month_end_report`,
    `finance_overview`) that "calc", "check again" and follow-ups need.
+   `routeTurn` adds two things to the keywords (4 Dec 2026: "Approve all 3"
+   lost the affiliate tools Abby had loaded a message earlier, and she tried
+   order tools for eight minutes): the message the latest one quotes, and
+   every area Abby loaded or used (core tools aside) since the first of
+   those three messages. An area lets go once three newer operator messages
+   have passed, like a keyword. `npm run test:agent:routing`.
 3. **Build the prompt.** Static prompt · memory (core/ in full, the rest
    listed) · the transcript in wire form, with this turn's business rules
    just before the operator's latest message · live brief (who, channel,

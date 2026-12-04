@@ -207,8 +207,8 @@ function withConversationLock<T>(chatKey: string, run: () => Promise<T>): Promis
 //
 // Trailing punctuation and a short courtesy tail ("yes please", "no thanks")
 // still count — anything longer is a sentence and belongs to the model.
-const AFFIRMATIVE =
-  /^(y|ya|yes|yep|yeah|yup|ok|okay|okey|k|confirm|confirmed|go|go ahead|do it|proceed|betul|boleh|sure)(\s+(please|pls|boss|ab|abby|thanks|tq))?\s*[.!]*$/i;
+export const AFFIRMATIVE =
+  /^(y|ya|yes|yep|yeah|yup|ok|okay|okey|k|confirm|confirmed|approve|approved|go|go ahead|do it|proceed|betul|boleh|sure)(\s+(please|pls|boss|ab|abby|thanks|tq))?\s*[.!]*$/i;
 const NEGATIVE =
   /^(n|no|nope|nah|cancel|stop|abort|jangan|tak|tidak|nevermind|never mind)(\s+(thanks|thank you|tq|please|pls|boss|ab|abby))?\s*[.!]*$/i;
 // A sentence that starts with a yes: "Yes paid on waldo only". Not a bare yes,
@@ -219,7 +219,10 @@ const NEGATIVE =
 // "yes to all", "just do it": a yes said as a sentence. Narrow on purpose —
 // "do all today's orders" is a new request, not an answer. Swearing around it is fine (11 Nov 2026:
 // "Bodo ape just fucking do it yes to all" was read as a new request).
-const ALL_OF_THEM = /\byes\b[^?]{0,20}\b(all|semua|both|everything)\b|\bjust\b(\s+\w+){0,2}\s+do it\b/i;
+// "approve all" too: 4 Dec 2026 "Just fucking approve all" was read as moving
+// on and the parked affiliate approval it meant was cancelled.
+export const ALL_OF_THEM =
+  /\byes\b[^?]{0,20}\b(all|semua|both|everything)\b|\bjust\b(\s+\w+){0,2}\s+do it\b|\b(approve|lulus(kan)?)\b[^?]{0,20}\b(all|semua|both|everything|them)\b/i;
 const YES_LED = /^(y|ya|yes|yep|yeah|yup|ok|okay|okey|confirm|confirmed|go ahead|do it|proceed|betul|boleh|sure)\b/i;
 
 // ------------------------------------------------------------- mentions

@@ -65,6 +65,13 @@ const DOMAIN_TOOLS: Record<Domain, AgentTool[]> = {
 
 export const ALL_TOOLS: AgentTool[] = DOMAINS.flatMap((d) => DOMAIN_TOOLS[d]);
 
+const domainByTool = new Map<string, Domain>(DOMAINS.flatMap((d) => DOMAIN_TOOLS[d].map((t) => [t.name, d] as const)));
+
+/** The area a tool belongs to — every tool sits in exactly one. */
+export function domainOfTool(name: string): Domain | undefined {
+  return domainByTool.get(name);
+}
+
 const byName = new Map(ALL_TOOLS.map((t) => [t.name, t]));
 
 export function getTool(name: string): AgentTool | undefined {

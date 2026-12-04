@@ -1,10 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import { env } from '../../../config/env.js';
 import { notifyRevalidate } from '../../../utils/revalidate.js';
-import { getTool, isWebTool, toolsFor, validateToolInput } from '../registry.js';
+import { domainOfTool, getTool, isWebTool, toolsFor, validateToolInput } from '../registry.js';
 import { browserEnabled, releaseBrowser } from './browser.js';
 import { WEB_MARK, screenshotsSent } from '../tools/browser.tools.js';
-import { DOMAINS, newPlaybooks, routeDomains, type Domain } from '../domains.js';
+import { CORE_TOOL_NAMES, DOMAINS, newPlaybooks, routeDomains, type Domain } from '../domains.js';
 import { memoryContext, coreMemoryText } from '../memory.js';
 import { isAudited, modelJson, tierOf, truncate, type AgentActor, type AgentTool, type ChatOrigin, type Tier, type ToolContext } from '../tool-kit.js';
 import { checkGrounding, parseGroundingMode, repairInstruction, GROUNDING_SUPPRESSED_REPLY, type GroundingViolation, type ToolResultRecord } from '../grounding.js';
@@ -287,6 +287,51 @@ const LOAD_CONTEXT_TOOL: WireTool = {
     },
   },
 };
+
+/**
+ * The areas a turn is about: keywords in the operator's last few messages —
+ * and in the message each one replies to — plus every area Abby herself
+ * worked in since the first of them.
+ *
+ * Keywords alone dropped the subject mid-conversation. 4 Dec 2026, group:
+ * "Theres a previous application right" (replying to the "New affiliate
+ * application" notice) → Abby called load_context for affiliates and listed
+ * the three applicants; "Approve all 3" carried no keyword, the affiliate
+ * tools were gone, and she spent the next eight minutes calling order tools
+ * with made-up arguments and telling the team the tool "isn't available".
+ * An area she loaded or used stays loaded while the operator is still on it;
+ * it falls away once ROUTE_MESSAGES newer messages have gone by, like a
+ * keyword does. Core tools prove nothing about the subject — they are always
+ * on — so they don't hold an area.
+ */
+export function routeTurn(rows: { role: string; content: MessageContent }[]): Set<Domain> {
+  const asks: number[] = [];
+  rows.forEach((r, i) => {
+    if (r.role === 'user' && 'text' in r.content && typeof r.content.text === 'string') asks.push(i);
+  });
+  const window = asks.slice(-ROUTE_MESSAGES);
+  // The quote only on the latest message: what is being replied to now names
+  // the subject ("New affiliate application"), but Abby's own long replies
+  // mention money, codes and settings in passing, and every quote in the
+  // window would bring those areas back on each turn.
+  const latestQuote = window.length ? (rows[window[window.length - 1]].content as UserContent).quoted?.text : undefined;
+  const text = [...window.map((i) => (rows[i].content as UserContent).text), latestQuote ?? ''].join('\n');
+  const domains = new Set<Domain>(routeDomains(text));
+  const core = new Set<string>(CORE_TOOL_NAMES);
+  for (const r of rows.slice(window[0] ?? rows.length)) {
+    if (r.role !== 'assistant' || !('toolCalls' in r.content) || !r.content.toolCalls) continue;
+    for (const c of r.content.toolCalls) {
+      if (c.name === 'load_context') {
+        const areas = (c.input as { areas?: unknown } | null)?.areas;
+        for (const a of Array.isArray(areas) ? areas : []) if ((DOMAINS as readonly string[]).includes(a)) domains.add(a as Domain);
+        continue;
+      }
+      const d = core.has(c.name) ? undefined : domainOfTool(c.name);
+      if (d) domains.add(d);
+    }
+  }
+  return domains;
+}
 
 // ---------------------------------------------------------------- run registry
 
@@ -583,12 +628,7 @@ async function runTurn(fastify: FastifyInstance, run: Run, outcome: TurnOutcome)
   // and months in passing, and routing on them changed the tool list on 76% of
   // group turns (21 Oct 2026 audit). The tool list is the front of the prompt,
   // so every change re-billed the whole conversation uncached.
-  const recentText = rows
-    .filter((r) => r.role === 'user' && 'text' in r.content && typeof r.content.text === 'string')
-    .slice(-ROUTE_MESSAGES)
-    .map((r) => (r.content as { text: string }).text)
-    .join('\n');
-  const activeDomains = new Set<Domain>(routeDomains(recentText));
+  const activeDomains = routeTurn(rows);
   // The browser works from every chat. On the dashboard it can be watched
   // live; on WhatsApp its screenshots are sent into the chat (browser.tools).
   const webAllowed = browserEnabled();
