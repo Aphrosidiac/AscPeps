@@ -1,8 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { sendWhatsAppMessage, targetFromChatKey } from '../../utils/whatsapp-send.js';
 import { activeRun, actionView, approveAction, declineAction, startTurn, stopRun, subscribe, undoAction, type AgentEvent, type TurnOptions } from './core/run.js';
-import { providerConfigured } from './core/provider.js';
-import { AGENT_MODELS, EFFORTS, agentModelSettings, saveAgentModelSettings } from './core/models.js';
+import { AGENT_MODELS, EFFORTS, agentModelSettings, brainConfigured, saveAgentModelSettings } from './core/models.js';
 import { relay, operatorDirectory } from './agent.service.js';
 import { ALL_TOOLS, toolsFor } from './registry.js';
 import { tierOf, type AgentActor } from './tool-kit.js';
@@ -71,7 +70,7 @@ export default async function assistantRoutes(fastify: FastifyInstance) {
         lastMessageAt: t.lastMessageAt,
         createdAt: t.createdAt,
       })),
-      configured: providerConfigured(),
+      configured: await brainConfigured(fastify),
       model: (await agentModelSettings(fastify)).model,
     };
   });
@@ -171,7 +170,7 @@ export default async function assistantRoutes(fastify: FastifyInstance) {
     // A WhatsApp thread belongs to the operator on the phone; typing into it
     // from here would produce a reply they never see.
     if (thread.kind === 'whatsapp') return reply.status(409).send({ message: 'This conversation is over WhatsApp — reply from there, or start a new one here.' });
-    if (!providerConfigured()) return reply.status(503).send({ message: 'OpenRouter is not configured (OPENROUTER_API_KEY missing)' });
+    if (!(await brainConfigured(fastify))) return reply.status(503).send({ message: 'OpenRouter is not configured (OPENROUTER_API_KEY missing)' });
     const actor = await webActor(request);
     try {
       const { userMessage } = await startTurn(fastify, request.params.id, attachments.length ? { text, attachments } : text, webOptions(actor, request.params.id));
@@ -439,7 +438,7 @@ export default async function assistantRoutes(fastify: FastifyInstance) {
 
   // ── Housekeeping ──
   fastify.post('/reflect', async (request, reply) => {
-    if (!providerConfigured()) return reply.status(503).send({ message: 'OpenRouter is not configured' });
+    if (!(await brainConfigured(fastify))) return reply.status(503).send({ message: 'OpenRouter is not configured' });
     const actor = await webActor(request);
     return { threadId: await runReflection(fastify, actor) };
   });
@@ -447,7 +446,7 @@ export default async function assistantRoutes(fastify: FastifyInstance) {
   // Answers as soon as the brief's thread exists; the page opens it and
   // watches it being written, and the send happens when the run ends.
   fastify.post('/digest', async (request, reply) => {
-    if (!providerConfigured()) return reply.status(503).send({ message: 'OpenRouter is not configured' });
+    if (!(await brainConfigured(fastify))) return reply.status(503).send({ message: 'OpenRouter is not configured' });
     const actor = await webActor(request);
     const { threadId, finished } = await startDigest(fastify, actor);
     void finished.catch((err) => fastify.log.error({ err, threadId }, 'morning brief failed'));

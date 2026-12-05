@@ -162,6 +162,26 @@ const envSchema = z.object({
   // extracted text and its place in the transcript stay; only the file goes.
   // Anything worth keeping is filed into the document store, which copies it.
   AGENT_MEDIA_RETENTION_DAYS: z.coerce.number().min(1).default(90),
+  // Claude Code as Abby's brain (docs/assistant.md "Claude Code"). Used only
+  // while the Model setting is a claude-code/… id.
+  //
+  // The token is the Claude subscription's, made with `claude setup-token` on
+  // any machine signed in to the plan and valid for a year. Absent, a turn
+  // falls back to whatever login the server's own `claude` CLI has — which is
+  // how it runs on a developer's machine, and never what production relies on.
+  CLAUDE_CODE_OAUTH_TOKEN: z.string().optional(),
+  // Abby's folder: home/ (CLAUDE.md and knowledge/, rebuilt from the repo at
+  // boot — the session's working directory, and the only files it can read)
+  // and state/ (the sessions themselves, one per chat). Outside the repo so
+  // no CLAUDE.md of a developer's is picked up from a parent directory.
+  // Default: ~/.ascend-ab
+  AGENT_CLAUDE_HOME: z.string().optional(),
+  // A turn is one Claude Code process of roughly 1 GiB while it runs. More
+  // turns than this wait their turn — WhatsApp chats and the dashboard share
+  // the limit.
+  AGENT_CLAUDE_MAX_CONCURRENT: z.coerce.number().min(1).max(8).default(2),
+  // The longest one turn may run before it is stopped and reported.
+  AGENT_CLAUDE_TURN_TIMEOUT_S: z.coerce.number().min(30).default(300),
   // Downtime alerting. A dropped baileys socket is invisible from outside:
   // PM2 stays green (the process never dies, only the socket does) and the
   // site keeps returning 200. These are the out-of-band signal.

@@ -45,6 +45,9 @@ src/modules/ai-agent/
   core/media.ts        stores, identifies and delivers files, both ways
   core/extract.ts      reads a document into text (PDF, Word, sheets, slides)
   core/run.ts          the loop — read this file first
+  core/claude-code.ts  the other brain: a Claude Code session per chat (see "Claude Code")
+  core/claude-home.ts  the folder that session reads: CLAUDE.md, docs, schema, source
+  core/claude-outage.ts the automated "Claude Code is down" notice to a WhatsApp chat
   registry.ts          the tools, domain buckets, compiled input validators
   tool-kit.ts          AgentTool, tiers, audited(), money/date helpers
   domains.ts           keyword routing (unchanged)
@@ -605,6 +608,127 @@ once a page has been read, shop changes park for the usual WhatsApp yes/no.
 
 ---
 
+## Claude Code (Dec 2026)
+
+Abby's second brain. Picking **Claude Code · Sonnet** (or Opus, Haiku) in the
+Model menu stores `agent_model = claude-code/<model>`, and from the next
+turn — dashboard, WhatsApp and both routines — the turn is no longer a loop of
+OpenRouter requests but a **Claude Code session of that conversation's own**,
+run by the Claude Agent SDK inside `ascend-api` and signed in with the Claude
+subscription. Picking any other model switches straight back.
+
+Why: the flash models kept getting the hard turns wrong, and every fix was
+another guard, nudge or routing rule in `run.ts`. A Claude Code session needs
+none of the routing — it is handed everything — and it can read the system it
+runs.
+
+```
+  startTurn / continueTurn (run.ts)
+        │  agent_model starts with "claude-code/" ?
+        ├── no ──▶ runTurn            OpenRouter, one request per step
+        └── yes ─▶ runClaudeTurn      core/claude-code.ts
+                     │ query({ resume: thread.claudeSessionId, cwd: home/ })
+                     ▼
+              Claude Code process ── Read · Grep · Glob ──▶ ~/.ascend-ab/home (hook: nothing outside it)
+                     │
+                     └─ mcp__shop__<tool> ──▶ in-process MCP server ──▶ executeTool (run.ts)
+                                                                        validation · tiers · parking · audit · undo
+```
+
+**What is the same.** The session's only way to touch the shop is the tool
+registry, through the same `executeTool` the other loop calls. So validation,
+the read-only operator gate, the web taint, destructive calls parking for a
+yes (card or WhatsApp "yes"/"no"), the before/after audit row, undo, and the
+memory tool's trust rule are untouched. The WhatsApp door (`agent.service.ts`)
+and the worker do not know which brain answered. Rows are written to
+`agent_messages` step by step, so the Assistant page shows these turns like
+any other (the three file readers appear as `Read` / `Grep` / `Glob` cards).
+
+**What is different.**
+
+- *One session per conversation.* `agent_threads.claudeSessionId` is the
+  chat's session, resumed on every message; Claude Code compacts it itself.
+  `claudeSeq` is the last stored row the session has been shown — anything
+  after it (an approval, a decline, an undo, an expired confirmation, a turn
+  the fallback model answered, a reply a guard replaced) is told to it at the
+  top of its next turn. A chat that already has history starts its first
+  session with a recap of the stored transcript. A session whose file is gone
+  starts again the same way.
+- *Every tool, no routing.* All tools for the operator's access level are
+  offered at once as `mcp__shop__<name>` (bare names are aliased), with their
+  own JSON schemas. No `load_context`, no keyword router.
+- *It knows the system.* Its working directory is `~/.ascend-ab/home`
+  (`AGENT_CLAUDE_HOME`), rebuilt from the running checkout whenever that
+  changes: `CLAUDE.md` (the map, and the playbooks for every area from
+  `domains.ts`), `knowledge/docs/` (this folder and the README),
+  `knowledge/schema.prisma`, `knowledge/src/` (the backend source). Only
+  `.md`, `.prisma` and `src/**/*.ts` are copied — no `.env`, no scripts, no
+  symlinks. "How does X work / why did you do that" is answered by reading.
+- *The prompt* is `claudeSystemPrompt()`: `staticSystemPrompt()` with the two
+  lines about routed tools swapped. Core memory rides in the dynamic half of
+  the system prompt (re-rendered each request); the live brief (who, channel,
+  time, store switches) opens each turn's message.
+- *What it is not given.* No shell, no file edits, no network, no skills, no
+  Claude Code auto-memory (her memory stays the trust-gated `/memories`
+  directory). Built-in tools are `Read`, `Grep`, `Glob`; a `PreToolUse` hook
+  refuses any path outside `home/` by real path. `permissionMode: dontAsk` —
+  nothing prompts. The process is started with an environment built from
+  nothing: `PATH`, `HOME`, the token — not the database URL or the gateway keys.
+- *Guards.* The write-honesty, file and memory-claim guards run on the final
+  reply with the same wording. The grounding guard only records
+  (`agent_grounding_events`, mode `shadow`) and never shows on the reply: its
+  evidence window is far shorter than a session's memory.
+- *Limits.* 40 steps a turn, `AGENT_CLAUDE_TURN_TIMEOUT_S` (300 s), and at most
+  `AGENT_CLAUDE_MAX_CONCURRENT` turns at once (default 2; **1 on the VPS**) —
+  the rest queue. A turn is one Claude Code process for as long as it runs,
+  nothing in between: about 220 MB measured on a short turn. The VPS has
+  2 GB shared with the store, Postgres and other sites, so on Linux the
+  process is started with `oom_score_adj` 900: if memory runs out it is the
+  first thing the kernel kills — one failed reply, answered by the fallback —
+  rather than the database or the API.
+- *Cost.* None per token, so a thread's cost stays `$0.0000`; tokens are still
+  counted. A turn re-sends about 35–40k tokens of prompt and tool schemas per
+  step, nearly all of it served from cache (a 13-step research turn on
+  5 Dec 2026: 410k tokens in, 381k of them cached, 2.9k out). That is what
+  draws on the plan's five-hour and weekly limits, shared with every other
+  use of the subscription.
+
+**When Claude Code cannot answer** (the plan's limit is reached, the token has
+expired, the service is down) and nothing has been changed yet, the turn is
+answered by the OpenRouter loop instead — on the escalation model if one is
+set, else `OPENROUTER_MODEL`. The transcript gets a row saying so, and a
+WhatsApp chat gets an automated message of its own, written by code:
+
+> ⚠️ Automated notice: Abby's main brain (Claude Code) is down — the Claude
+> plan's usage limit is reached, and resets 5 Dec 2026, 21:00. Until it is
+> back, replies here come from the fallback model (DeepSeek V4 Flash), which
+> is weaker. Double-check anything important.
+
+Once per chat per outage (again only if the reason changes), and once more
+when a Claude Code turn next succeeds there ("…is back"). If the failure comes
+*after* a change was made, no second model is let loose on a half-done turn:
+the failure is reported as it is.
+
+**Signing in.** `claude setup-token` on any machine signed in to the plan
+prints a token valid for a year; it goes in `backend/.env` as
+`CLAUDE_CODE_OAUTH_TOKEN`. With it set, sessions live in
+`~/.ascend-ab/state` and the server needs no `claude` login of its own.
+Anthropic's terms describe plan limits as for "ordinary, individual usage" and
+point products at API keys; this is an internal assistant on its owner's plan,
+chosen knowingly (Fakhrul, 5 Dec 2026).
+
+**Deploying it** (nothing here has been deployed):
+
+1. `CLAUDE_CODE_OAUTH_TOKEN=…` in the VPS's `backend/.env`.
+2. `./deploy.sh` — one migration (`agent_thread_claude_session`, two columns),
+   and `npm install` pulls the SDK's bundled Claude Code binary (~430 MB,
+   `@anthropic-ai/claude-agent-sdk-linux-x64`).
+3. `AGENT_CLAUDE_MAX_CONCURRENT=1` in the VPS's `backend/.env` (2 GB box).
+4. Assistant page → Model → *Claude Code · Sonnet*. That is the switch, and
+   the way back.
+
+---
+
 ## Environment
 
 ```bash
@@ -622,6 +746,10 @@ BROWSER_CDP_URL=http://127.0.0.1:9222
 BROWSER_START_CMD=                            # VPS: sudo -n systemctl start abby-browser · laptop: sh scripts/browser-local.sh start
 BROWSER_STOP_CMD=                             # VPS: sudo -n systemctl stop abby-browser  · laptop: sh scripts/browser-local.sh stop
 BROWSER_IDLE_MINUTES=5
+CLAUDE_CODE_OAUTH_TOKEN=                      # Claude Code brain: from `claude setup-token`, valid a year
+AGENT_CLAUDE_HOME=                            # Abby's folder (home/ + state/); default ~/.ascend-ab
+AGENT_CLAUDE_MAX_CONCURRENT=2                 # Claude Code turns at once (~1 GiB each)
+AGENT_CLAUDE_TURN_TIMEOUT_S=300               # longest one turn may run
 ```
 
 The `openai` package is gone; the provider is a streamed `fetch`.
@@ -642,6 +770,8 @@ npm run test:agent:security    # 10 — includes a planted "remember this" that 
 npm run test:agent:e2e         # 26 scenarios, real model; two are known to flake on model variance
 E2E_ONLY=discount npm run test:agent:e2e   # just the scenarios whose name contains the string
 npm run test:agent:inbound     # replies + pictures: 8 rendering, 1 live vision read, 4 e2e turns
+npm run test:agent:claude      # 15 scripted (no plan usage) — prompt, folder, read guard, catch-up, lookup/change/approval through the WhatsApp door, guards, fallback + outage notice, lost session, switching brains
+CLAUDE_LIVE=1 npm run test:agent:claude   # plus 4 real turns on the plan: lookup, a how-it-works answer read from the code, a change, a follow-up from session memory
 npm run test:agent:wire        # 29, no model or db — call/result pairing, the compaction cut, summary placement, restart repair
 npm run test:agent:files       # 56 — every format, storage, send/forward/file/record tools, 16 real-model turns incl. bookkeeping
 npm run test:agent:browser     # 68 — schema snapshot, URL/exfiltration guards, walls, routing from real messages, link decoding, squeeze, page folding; live: open, click by ref, live view, input, lock hand-over, crash recovery, restart

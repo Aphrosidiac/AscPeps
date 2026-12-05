@@ -340,6 +340,12 @@ export function playbooksFor(domains: Iterable<Domain>): string {
   return `HOW THIS BUSINESS ACTUALLY WORKS\nRead this before suggesting a next step. Most mistakes here come from proposing something that is not how Ascend MY operates.\n\n${blocks.join('\n\n')}`;
 }
 
+/** Every area's rules at once, deduplicated — for a brain that is handed the
+ *  whole shop rather than a routed slice of it (core/claude-home.ts). */
+export function allPlaybooks(): string {
+  return playbooksFor(DOMAINS);
+}
+
 /** The rules a mid-turn load_context adds: the new areas' playbooks that the
  *  areas already loaded did not bring. Empty string if none. */
 export function newPlaybooks(added: Iterable<Domain>, loaded: Iterable<Domain>): string {

@@ -1,8 +1,7 @@
 import type { FastifyInstance } from 'fastify';
-import { env } from '../../config/env.js';
 import { sendWhatsAppMessage } from '../../utils/whatsapp-send.js';
 import { startTurn, awaitTurn, activeRun } from './core/run.js';
-import { agentModelSettings } from './core/models.js';
+import { agentModelSettings, brainConfigured } from './core/models.js';
 import type { AgentActor } from './tool-kit.js';
 import { malaysiaDay, readHour, readSetting, writeSetting, SETTING_KEYS, SYSTEM_ACTOR } from './schedule.js';
 
@@ -19,7 +18,7 @@ const KEEP_THREADS = 14;
 
 export async function maybeDigest(fastify: FastifyInstance, now = new Date()): Promise<boolean> {
   if ((await readSetting(fastify, SETTING_KEYS.digest)) !== 'true') return false;
-  if (!env.OPENROUTER_API_KEY) return false;
+  if (!(await brainConfigured(fastify))) return false;
   const at = await readHour(fastify, SETTING_KEYS.digestHour, DEFAULT_HOUR);
   const { day, hour } = malaysiaDay(now);
   if (hour < at) return false;

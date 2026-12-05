@@ -259,6 +259,8 @@ export interface ModelInfo {
   out: number;
   effort: boolean;
   role: 'everyday' | 'escalation' | 'both';
+  // Set on models that are not billed per token (Claude Code on the Claude plan).
+  plan?: string;
 }
 
 export interface ModelSettings {

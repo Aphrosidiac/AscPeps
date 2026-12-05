@@ -10,7 +10,10 @@ import { isAudited, modelJson, tierOf, truncate, type AgentActor, type AgentTool
 import { checkGrounding, parseGroundingMode, repairInstruction, GROUNDING_SUPPRESSED_REPLY, type GroundingViolation, type ToolResultRecord } from '../grounding.js';
 import { streamCompletion, type ToolCall, type WireMessage, type WireTool } from './provider.js';
 import { staticSystemPrompt, contextBlock, liveBrief, loadStoreState, type Channel } from './prompt.js';
-import { agentModelSettings } from './models.js';
+import { agentModelSettings, isClaudeCodeModel, openRouterModelFor } from './models.js';
+import { ClaudeUnavailable, runClaudeTurn } from './claude-code.js';
+import { providerConfigured } from './provider.js';
+import { noteClaudeBack, noteClaudeDown } from './claude-outage.js';
 
 // The loop. One turn = the operator says something; the model reasons, calls
 // tools, reads results, and answers — every step persisted as it happens,
@@ -143,7 +146,7 @@ export interface TurnOptions {
   systemNote?: string;
 }
 
-interface Run {
+export interface Run {
   threadId: string;
   opts: TurnOptions;
   events: { id: number; event: AgentEvent }[];
@@ -202,8 +205,8 @@ export function webTaints(name: string, output: unknown): boolean {
 }
 
 // The parked summary carries why it waited; once done, that is noise.
-const doneLine = (a: { summary: string | null; tool: string }) => (a.summary ?? a.tool).replace(/ \(asked because [^)]*\)$/, '');
-const STILL_WAITING = /\b(waiting (on|for) (your )?(\*?yes\*?|approval|go-ahead)|reply \*?yes\*?|needs? (a )?(fresh )?approval)/i;
+export const doneLine = (a: { summary: string | null; tool: string }) => (a.summary ?? a.tool).replace(/ \(asked because [^)]*\)$/, '');
+export const STILL_WAITING = /\b(waiting (on|for) (your )?(\*?yes\*?|approval|go-ahead)|reply \*?yes\*?|needs? (a )?(fresh )?approval)/i;
 const MAX_STEPS = 16;
 const OUTPUT_BUDGET = 30_000;
 const MAX_TOKENS_PER_STEP = 4096;
@@ -364,7 +367,7 @@ export function awaitTurn(threadId: string): Promise<TurnOutcome> {
   return r.finished;
 }
 
-function emit(run: Run, event: AgentEvent) {
+export function emit(run: Run, event: AgentEvent) {
   const id = run.events.length + 1;
   run.events.push({ id, event });
   for (const fn of run.subscribers) fn(id, event);
@@ -376,7 +379,7 @@ function httpError(message: string, statusCode: number) {
 
 // ---------------------------------------------------------------- transcript
 
-async function append(fastify: FastifyInstance, threadId: string, role: string, content: MessageContent, actor?: AgentActor): Promise<StoredMessage> {
+export async function append(fastify: FastifyInstance, threadId: string, role: string, content: MessageContent, actor?: AgentActor): Promise<StoredMessage> {
   const last = await fastify.prisma.agentMessage.findFirst({ where: { threadId }, orderBy: { seq: 'desc' }, select: { seq: true } });
   const row = await fastify.prisma.agentMessage.create({
     data: {
@@ -480,7 +483,30 @@ async function beginRun(fastify: FastifyInstance, threadId: string, opts: TurnOp
   if (userMessage) emit(run, { type: 'message', message: userMessage });
 
   const outcome: TurnOutcome = { text: '', pending: [], error: null, aborted: false, writes: [] };
-  void runTurn(fastify, run, outcome)
+  // Which brain answers: the OpenRouter loop below, or a Claude Code session
+  // of this chat's own (core/claude-code.ts). Chosen per turn from the same
+  // Model setting, so switching either way takes effect on the next message.
+  const claudeCode = isClaudeCodeModel((await agentModelSettings(fastify)).model);
+  const work = claudeCode
+    ? runClaudeTurn(fastify, run, outcome).then(
+        () => noteClaudeBack(fastify, opts.origin),
+        async (err) => {
+          // Claude Code could not answer at all — signed out, the plan's
+          // limit reached, the service down — and nothing was changed. The
+          // operator still gets an answer, from the OpenRouter loop; the
+          // transcript says which brain gave it and why, and a WhatsApp chat
+          // is told so in a message of its own (core/claude-outage.ts).
+          if (!(err instanceof ClaudeUnavailable) || !providerConfigured() || run.abort.signal.aborted) throw err;
+          const fallback = openRouterModelFor(await agentModelSettings(fastify));
+          fastify.log.warn({ threadId, reason: err.reason, fallback }, `claude code unavailable (${err.message}); answering on ${fallback}`);
+          const note = await append(fastify, threadId, 'system', { text: `${err.message} This reply came from ${fallback} instead.`, error: true, transient: true }).catch(() => null);
+          if (note) emit(run, { type: 'message', message: note });
+          await noteClaudeDown(fastify, opts.origin, err.reason, err.why, fallback);
+          await runTurn(fastify, run, outcome, fallback);
+        }
+      )
+    : runTurn(fastify, run, outcome);
+  void work
     .catch(async (err) => {
       const message = err instanceof Error ? err.message : String(err);
       fastify.log.error({ err, threadId }, 'agent turn failed');
@@ -501,8 +527,10 @@ async function beginRun(fastify: FastifyInstance, threadId: string, opts: TurnOp
       outcome.aborted = run.abort.signal.aborted;
       await fastify.prisma.agentThread.update({ where: { id: threadId }, data: { status: 'idle', turns: { increment: 1 } } }).catch(() => {});
       run.resolve(outcome);
-      // The recap, once the reply is out (see COMPACT_AT_CHARS).
-      void compactIfNeeded(fastify, threadId, COMPACT_AT_CHARS).catch(() => {});
+      // The recap, once the reply is out (see COMPACT_AT_CHARS). A Claude
+      // Code session keeps and compacts its own context; the stored rows are
+      // recapped only when the OpenRouter loop next has to read them.
+      if (!claudeCode) void compactIfNeeded(fastify, threadId, COMPACT_AT_CHARS).catch(() => {});
       // Keep the event log around briefly for a reconnecting client.
       setTimeout(() => {
         if (runs.get(threadId) === run) runs.delete(threadId);
@@ -593,7 +621,7 @@ function titleFrom(text: string): string {
 
 // ---------------------------------------------------------------- the turn
 
-async function runTurn(fastify: FastifyInstance, run: Run, outcome: TurnOutcome) {
+async function runTurn(fastify: FastifyInstance, run: Run, outcome: TurnOutcome, modelOverride?: string) {
   const { actor, channel, origin } = run.opts;
   // What the memory tool checks a write against: shop data seen this turn
   // (untrusted) versus what operators said (trusted). Closures, so a tool
@@ -758,7 +786,7 @@ async function runTurn(fastify: FastifyInstance, run: Run, outcome: TurnOutcome)
   let groundingEventId: string | null = null;
 
   const modelSettings = await agentModelSettings(fastify);
-  let model = modelSettings.model;
+  let model = modelOverride ?? modelSettings.model;
   const escalationModel = modelSettings.escalationModel;
   let escalated = false;
   let invalidStreak = 0;
@@ -1115,7 +1143,7 @@ async function runTurn(fastify: FastifyInstance, run: Run, outcome: TurnOutcome)
 
 // Tool results from the last `turns` operator turns, serialised as the model
 // saw them, for the grounding guard's evidence.
-function recentToolEvidence(rows: { seq: number; role: string; content: MessageContent }[], turns: number): ToolResultRecord[] {
+export function recentToolEvidence(rows: { seq: number; role: string; content: MessageContent }[], turns: number): ToolResultRecord[] {
   const visible = new Set(toWire(rows).filter((m) => m.role === 'tool').map((m) => m.tool_call_id));
   let seen = 0;
   let from = 0;
@@ -1139,7 +1167,7 @@ function recentToolEvidence(rows: { seq: number; role: string; content: MessageC
 // The operator's latest message as the model saw it — quoted message and
 // picture transcript included, so a phone number read off a screenshot
 // counts as something the operator gave, not something the model invented.
-function latestUserText(rows: { role: string; content: MessageContent }[]): string {
+export function latestUserText(rows: { role: string; content: MessageContent }[]): string {
   for (let i = rows.length - 1; i >= 0; i--) {
     const r = rows[i];
     if (r.role === 'user' && 'text' in r.content) return userMessageText(r.content as UserContent);
@@ -1149,7 +1177,7 @@ function latestUserText(rows: { role: string; content: MessageContent }[]): stri
 
 // A call's identity for repeat detection: tool name plus its arguments with
 // keys sorted, so the same request with keys in another order still matches.
-function callKey(c: { name: string; input: unknown }): string {
+export function callKey(c: { name: string; input: unknown }): string {
   const sort = (v: unknown): unknown =>
     Array.isArray(v) ? v.map(sort) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v as object).sort().map((k) => [k, sort((v as any)[k])])) : v;
   return `${c.name}:${JSON.stringify(sort(c.input))}`;
@@ -1166,7 +1194,7 @@ function parseArgs(c: ToolCall): unknown {
 
 // ---------------------------------------------------------------- tools
 
-interface ToolOutcome {
+export interface ToolOutcome {
   id: string;
   name: string;
   output: unknown;
@@ -1177,7 +1205,7 @@ interface ToolOutcome {
   loadedContext?: boolean;
 }
 
-async function executeTool(fastify: FastifyInstance, run: Run, ctx: ToolContext, call: { id: string; name: string; input: unknown }, outcome: TurnOutcome): Promise<ToolOutcome> {
+export async function executeTool(fastify: FastifyInstance, run: Run, ctx: ToolContext, call: { id: string; name: string; input: unknown }, outcome: TurnOutcome): Promise<ToolOutcome> {
   const started = Date.now();
   const tool: AgentTool | undefined = getTool(call.name);
   const tier: Tier = tool ? tierOf(tool) : 'read';
@@ -1378,7 +1406,7 @@ function preview(output: unknown): string {
   }
 }
 
-async function recordGroundingEvent(
+export async function recordGroundingEvent(
   fastify: FastifyInstance,
   event: { threadId: string; actorPhone: string; mode: string; violations: GroundingViolation[]; reply: string; toolsRan: string[]; suppressed: boolean }
 ): Promise<string | null> {
@@ -1567,13 +1595,13 @@ export function otherSite(text: string): boolean {
 }
 
 /** A tool result as it is written into the model's context. */
-function forModel(name: string, output: unknown): string {
+export function forModel(name: string, output: unknown): string {
   const tool = getTool(name);
   return tool?.toModel ? tool.toModel(output) : modelJson(output);
 }
 
 /** Characters of a tool's result the model is shown. */
-function resultChars(name: string): number {
+export function resultChars(name: string): number {
   return getTool(name)?.resultChars ?? 6000;
 }
 
@@ -1774,7 +1802,7 @@ async function compact(fastify: FastifyInstance, threadId: string, atChars: numb
   const previous = lastSummary ? (lastSummary.content as { summary: string }).summary : null;
   try {
     const out = await streamCompletion({
-      model: (await agentModelSettings(fastify)).model,
+      model: openRouterModelFor(await agentModelSettings(fastify)),
       tools: [],
       effort: 'none',
       maxTokens: 1500,

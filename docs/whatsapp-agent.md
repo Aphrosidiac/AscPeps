@@ -259,6 +259,11 @@ memory file. See [assistant.md](assistant.md#memory).
 
 ## Model
 
+
+> Since Dec 2026 the Model menu also offers **Claude Code**: a Claude Code
+> session per chat in place of the OpenRouter loop, with an automated notice
+> into the chat when it is down and the fallback model is answering. See
+> [assistant.md](assistant.md#claude-code-dec-2026).
 OpenRouter (OpenAI-compatible), `deepseek/deepseek-v4-flash` by default. The
 Assistant page's **Model** menu is what governs it, for the dashboard and
 WhatsApp alike; `OPENROUTER_MODEL` is only the fallback for a database where

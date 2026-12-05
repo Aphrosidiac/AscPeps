@@ -29,9 +29,30 @@ export interface ModelInfo {
   reasoningRequired?: boolean;
   // Sensible role: everyday, escalation, or both.
   role: 'everyday' | 'escalation' | 'both';
+  // Set on models that are not billed per token: what the menu shows in place
+  // of a price.
+  plan?: string;
+}
+
+// Claude Code models. Not an OpenRouter id: picking one hands the whole turn
+// to a Claude Code session of the chat's own (core/claude-code.ts), signed in
+// with the Claude subscription — the part after the slash is the model that
+// session runs. No per-token price: usage draws on the plan's limits.
+export const CLAUDE_CODE_PREFIX = 'claude-code/';
+
+export function isClaudeCodeModel(id: string | null | undefined): boolean {
+  return !!id && id.startsWith(CLAUDE_CODE_PREFIX);
+}
+
+/** The model a Claude Code session is started with: "sonnet", "opus", "haiku", or a full Claude model id. */
+export function claudeCodeModelOf(id: string): string {
+  return id.slice(CLAUDE_CODE_PREFIX.length) || 'sonnet';
 }
 
 export const AGENT_MODELS: ModelInfo[] = [
+  { id: 'claude-code/sonnet', label: 'Claude Code · Sonnet', fit: 'Abby as a Claude Code session per chat: every tool at once, the whole system\'s documentation and code to read, long memory of the conversation. Uses the Claude subscription, not OpenRouter.', in: 0, out: 0, effort: true, role: 'everyday', plan: 'Claude plan' },
+  { id: 'claude-code/opus', label: 'Claude Code · Opus', fit: 'The same Claude Code session on Opus — for the hard ones. Uses the plan\'s limits several times faster than Sonnet.', in: 0, out: 0, effort: true, role: 'everyday', plan: 'Claude plan' },
+  { id: 'claude-code/haiku', label: 'Claude Code · Haiku', fit: 'The same Claude Code session on Haiku — quickest and lightest on the plan, for lookups.', in: 0, out: 0, effort: true, role: 'everyday', plan: 'Claude plan' },
   { id: 'deepseek/deepseek-v4-flash', label: 'DeepSeek V4 Flash', fit: 'Recommended everyday model — cheap, quick, good with tools.', in: 0.09, out: 0.18, effort: true, role: 'everyday' },
   { id: 'qwen/qwen3.7-flash', label: 'Qwen3.7 Flash', fit: 'Cheapest; fine for lookups and short answers.', in: 0.03, out: 0.13, effort: true, role: 'everyday' },
   { id: 'z-ai/glm-5.3-flash', label: 'GLM 5.3 Flash', fit: 'Cheap; strongest of the flash tier on Chinese. Always thinks a little — it cannot switch reasoning off.', in: 0.09, out: 0.3, effort: true, reasoningRequired: true, role: 'everyday' },
@@ -62,9 +83,26 @@ export function effortFor(id: string, effort: ReasoningEffort): ReasoningEffort 
 }
 
 export function supportsEffort(id: string): boolean {
+  if (isClaudeCodeModel(id)) return true;
   const m = modelInfo(id);
   if (m) return m.effort;
   return !/haiku|sonnet-4-5|sonnet-4\.5|opus-4-5|opus-4\.5|3-5|3\.5|3-7|3\.7/.test(id);
+}
+
+/**
+ * The OpenRouter model for work that stays on OpenRouter whatever the Model
+ * setting says: a recap of the stored transcript, and a turn Claude Code
+ * could not answer. The chosen model unless that is Claude Code — then the
+ * escalation model, or the environment's default.
+ */
+export function openRouterModelFor(settings: { model: string; escalationModel: string | null }): string {
+  if (!isClaudeCodeModel(settings.model)) return settings.model;
+  return settings.escalationModel && !isClaudeCodeModel(settings.escalationModel) ? settings.escalationModel : env.OPENROUTER_MODEL;
+}
+
+/** Whether the chosen brain can run at all: Claude Code signs in on its own; everything else needs the OpenRouter key. */
+export async function brainConfigured(fastify: FastifyInstance): Promise<boolean> {
+  return isClaudeCodeModel((await agentModelSettings(fastify)).model) || !!env.OPENROUTER_API_KEY;
 }
 
 // ---------------------------------------------------------------- settings
@@ -107,6 +145,9 @@ export async function saveAgentModelSettings(fastify: FastifyInstance, patch: Pa
   if (patch.escalationModel !== undefined) {
     const id = patch.escalationModel === null ? '' : String(patch.escalationModel).trim();
     if (id && !MODEL_ID.test(id)) throw Object.assign(new Error('An escalation model is an OpenRouter id like provider/model, or empty for none'), { statusCode: 400 });
+    // Escalation is a second OpenRouter request inside the loop; a Claude
+    // Code session cannot be dropped into the middle of one.
+    if (isClaudeCodeModel(id)) throw Object.assign(new Error('Claude Code cannot be the escalation model — pick it as the model instead'), { statusCode: 400 });
     // An explicit "none" is stored so it beats the environment's default.
     writes.push([MODEL_SETTING_KEYS.escalation, id || 'none']);
   }

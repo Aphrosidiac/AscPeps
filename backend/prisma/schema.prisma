@@ -1410,6 +1410,13 @@ model AgentThread {
   costUsd         Float   @default(0)
   turns           Int     @default(0)
 
+  // Claude Code brain only (core/claude-code.ts). The chat's own Claude Code
+  // session, resumed on every turn, and the last message row that session has
+  // been shown — rows after it (an approval, a turn another model answered)
+  // are told to it at the start of its next turn.
+  claudeSessionId String?
+  claudeSeq       Int     @default(0)
+
   lastMessageAt DateTime @default(now())
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt

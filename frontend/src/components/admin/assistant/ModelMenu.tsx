@@ -16,6 +16,8 @@ const money = (n: number) => (n >= 1 ? `$${n}` : `$${n.toFixed(2)}`);
 
 function label(m: ModelInfo | undefined, id: string): string {
   if (!m) return `${id} (custom)`;
+  // Claude Code runs on the Claude plan: there is no per-token price to show.
+  if (m.plan) return `${m.label} · ${m.plan}`;
   return `${m.label} · ${money(m.in)}/${money(m.out)} per M`;
 }
 
@@ -73,6 +75,7 @@ export function ModelMenu({ token, onNotice, onChanged }: { token: string; onNot
 
   const current = settings ? models.find((m) => m.id === settings.model) : undefined;
   const currentSupportsEffort = current ? current.effort : true;
+  const onPlan = !!current?.plan;
   const options = (ids: string[]) => [...new Set(ids)].filter(Boolean);
 
   return (
@@ -132,8 +135,8 @@ export function ModelMenu({ token, onNotice, onChanged }: { token: string; onNot
                   disabled={busy}
                   onChange={(e) => save({ escalationModel: e.target.value || null })}
                 >
-                  <option value="">None — errors reach you</option>
-                  {options([settings.escalationModel ?? '', ...models.filter((m) => m.role !== 'everyday' && m.id !== settings.model).map((m) => m.id)]).map(
+                  <option value="">{onPlan ? 'Default — the server’s everyday model' : 'None — errors reach you'}</option>
+                  {options([settings.escalationModel ?? '', ...models.filter((m) => m.role !== 'everyday' && m.id !== settings.model && !m.plan).map((m) => m.id)]).map(
                     (id) => (
                       <option key={id} value={id}>
                         {label(
@@ -145,7 +148,9 @@ export function ModelMenu({ token, onNotice, onChanged }: { token: string; onNot
                   )}
                 </SelectInput>
                 <p className="text-[12px] leading-4 text-text-secondary">
-                  Takes a turn over after a provider failure or two steps of wrong tool calls. Rare, so it may cost more.
+                  {onPlan
+                    ? 'Answers when Claude Code cannot — the plan’s limit is reached, or it is signed out. The chat is told when that happens.'
+                    : 'Takes a turn over after a provider failure or two steps of wrong tool calls. Rare, so it may cost more.'}
                 </p>
               </div>
 
@@ -166,13 +171,17 @@ export function ModelMenu({ token, onNotice, onChanged }: { token: string; onNot
                   ))}
                 </SelectInput>
                 <p className="text-[12px] leading-4 text-text-secondary">
-                  {currentSupportsEffort ? 'Shows as “Thinking” in the transcript when above none.' : 'This model does not take a reasoning setting.'}
+                  {onPlan
+                    ? 'Claude Code always thinks a little: None runs as Low.'
+                    : currentSupportsEffort
+                      ? 'Shows as “Thinking” in the transcript when above none.'
+                      : 'This model does not take a reasoning setting.'}
                 </p>
               </div>
 
               <p className="flex items-center gap-1.5 border-t border-border pt-3 text-[12px] leading-4 text-text-secondary">
                 {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />}
-                One setting for the dashboard and WhatsApp. Prices are per million tokens; each conversation shows what it actually cost.
+                One setting for the dashboard and WhatsApp. Prices are per million tokens; each conversation shows what it actually cost. Claude Code uses the Claude plan and shows no cost.
               </p>
             </div>
           )}

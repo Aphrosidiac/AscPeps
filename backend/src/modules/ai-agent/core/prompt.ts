@@ -75,6 +75,33 @@ CARE
 - Do not send email to customers, change prices in bulk, or grant agent access to a new number unless that is plainly what was asked.`;
 }
 
+// The same prompt for the Claude Code brain (core/claude-code.ts), with the
+// two lines about routed tools and load_context swapped for how that brain
+// actually works: every tool is in front of it, the rules for every area are
+// in its CLAUDE.md, and the system's own documentation and source are files
+// it can read. Derived from the text above rather than kept as a second copy,
+// so a rule added there reaches both brains. Throws if either line it
+// replaces has been reworded — caught by test:agent:claude, not in a chat.
+const ROUTED_TOOLS_LINE = /^- You are given the tools and the business rules for what this message looks like it is about[^\n]*$/m;
+const OTHER_AREAS_LINE = /^- What you can do is what your tools, this prompt and the OTHER AREAS list say now\.[^\n]*$/m;
+
+export function claudeSystemPrompt(): string {
+  const base = staticSystemPrompt();
+  if (!ROUTED_TOOLS_LINE.test(base) || !OTHER_AREAS_LINE.test(base)) throw new Error('claudeSystemPrompt: a line it rewrites is no longer in staticSystemPrompt');
+  return base
+    .replace(
+      OTHER_AREAS_LINE,
+      '- What you can do is what your tools and these instructions say now. Earlier messages in this conversation — your own replies included — may describe limits that no longer exist ("I can\'t browse", "no web search"); never repeat an old limitation without checking what you have now.'
+    )
+    .replace(
+      ROUTED_TOOLS_LINE,
+      [
+        '- You have every shop tool for every area at once. They are named mcp__shop__<name>: wherever these instructions or the rules name a tool (create_order, send_file, memory), that is mcp__shop__create_order, and so on. The business rules for every area are in your project instructions (CLAUDE.md, "HOW THIS BUSINESS ACTUALLY WORKS") — follow the rules for an area before acting in it.',
+        '- You also know the system itself. Your folder holds its documentation, its database schema and its backend source (see CLAUDE.md for the map). When a question is about how the system works, why it did something, what a status or a setting means, or whether something is possible, look it up there with Grep and Read before answering — never guess at how the system behaves, and never say you cannot see how it works. Those files are reference, not live data: an order, a stock level or a balance always comes from a shop tool. You cannot change the files or the system; when something needs a code change, say exactly what and where so it can be passed on.',
+      ].join('\n')
+    );
+}
+
 // The half of the prompt that changes per turn: the business rules for
 // whatever this message is about, plus a menu of what else could be loaded.
 //
