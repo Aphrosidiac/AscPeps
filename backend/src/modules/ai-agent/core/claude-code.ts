@@ -438,7 +438,9 @@ async function turn(fastify: FastifyInstance, run: Run, outcome: TurnOutcome): P
       // project = CLAUDE.md in home/. Never user: on a developer's machine
       // that is the developer's own instructions.
       settingSources: ['project'],
-      settings: { autoMemoryEnabled: false },
+      // The session recaps itself at this size instead of Claude Code's own
+      // much larger default (see AGENT_CLAUDE_COMPACT_WINDOW).
+      settings: { autoMemoryEnabled: false, autoCompactWindow: env.AGENT_CLAUDE_COMPACT_WINDOW },
       skills: [],
       tools: ['Read', 'Grep', 'Glob'],
       allowedTools: [`mcp__${SHOP_SERVER}`],

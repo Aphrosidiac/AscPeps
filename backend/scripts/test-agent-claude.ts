@@ -65,12 +65,14 @@ let queue: Step[] = [];
 let prompts: string[] = [];
 let resumes: (string | undefined)[] = [];
 let toolLists: string[][] = [];
+let optionsSeen: any[] = [];
 let sessions = 0;
 let ids = 0;
 
 const scripted = async function* (params: { prompt: string; options: any }, bridge: ShopBridge): AsyncGenerator<any> {
   prompts.push(params.prompt);
   resumes.push(params.options.resume);
+  optionsSeen.push(params.options);
   toolLists.push(bridge.list().map((t) => t.name));
   if (queue[0] && 'fail' in queue[0] && queue[0].beforeInit) {
     const f = queue.shift() as { fail: string };
@@ -128,6 +130,7 @@ async function check(name: string, fn: () => Promise<string>, opts: { keepThread
   prompts = [];
   resumes = [];
   toolLists = [];
+  optionsSeen = [];
   try {
     const detail = await fn();
     assert(queue.length === 0, `${queue.length} scripted step(s) never used`);
@@ -258,7 +261,11 @@ await check('a lookup: tool runs, transcript stored, session kept', async () => 
   assert(t.model === 'claude-code/claude-script' && t.inputTokens === 100 && t.cacheReadTokens === 90 && t.costUsd === 0, `usage: ${t.model} ${t.inputTokens}/${t.cacheReadTokens} cost ${t.costUsd}`);
   assert(/MESSAGE FROM Claude Test:\nhow many do we have/.test(prompts[0]) && /RIGHT NOW/.test(prompts[0]), 'prompt shape');
   assert(toolLists[0].length === ALL_TOOLS.filter((x) => !x.web || process.env.AGENT_BROWSER === 'on').length, `tool list ${toolLists[0].length} of ${ALL_TOOLS.length}`);
-  return `${toolLists[0].length} tools offered, 4 rows`;
+  const o = optionsSeen[0];
+  assert(o.settings?.autoCompactWindow === 150_000 && o.settings?.autoMemoryEnabled === false, `session settings: ${JSON.stringify(o.settings)}`);
+  assert(o.permissionMode === 'dontAsk' && JSON.stringify(o.tools) === '["Read","Grep","Glob"]' && JSON.stringify(o.settingSources) === '["project"]', 'the session is not locked down as documented');
+  assert(!('DATABASE_URL' in o.env) && !('OPENROUTER_API_KEY' in o.env) && !('WORKER_HTTP_TOKEN' in o.env), "the API's secrets were handed to the session's environment");
+  return `${toolLists[0].length} tools offered, 4 rows, recap at 150k window`;
 });
 
 await check('a second message resumes the same session, with nothing repeated', async () => {

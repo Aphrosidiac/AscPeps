@@ -182,6 +182,13 @@ const envSchema = z.object({
   AGENT_CLAUDE_MAX_CONCURRENT: z.coerce.number().min(1).max(8).default(2),
   // The longest one turn may run before it is stopped and reported.
   AGENT_CLAUDE_TURN_TIMEOUT_S: z.coerce.number().min(30).default(300),
+  // How large a chat's session may grow, in tokens, before Claude Code recaps
+  // the older part of it (it does so a little before this: 150,000 compacts
+  // at about 117,000). Left to itself Claude Code uses a 400,000 window for
+  // Sonnet and compacts at about 367,000 — and every step re-sends the whole
+  // session, uncached after a quiet hour, which is what uses up the plan.
+  // Claude Code accepts nothing under 100,000.
+  AGENT_CLAUDE_COMPACT_WINDOW: z.coerce.number().min(100_000).default(150_000),
   // Downtime alerting. A dropped baileys socket is invisible from outside:
   // PM2 stays green (the process never dies, only the socket does) and the
   // site keeps returning 200. These are the out-of-band signal.

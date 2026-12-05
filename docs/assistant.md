@@ -654,6 +654,15 @@ any other (the three file readers appear as `Read` / `Grep` / `Glob` cards).
   top of its next turn. A chat that already has history starts its first
   session with a recap of the stored transcript. A session whose file is gone
   starts again the same way.
+- *How long a session gets.* Sonnet's window is 1,000,000 tokens, and left
+  alone Claude Code works to a 400,000 one and recaps the session at about
+  367,000 (measured 5 Dec 2026). Every step re-sends the whole session —
+  cached while the chat is busy, at full price after a quiet hour — so a
+  session that size is slow and is what uses up the plan. The session is
+  started with `autoCompactWindow` = `AGENT_CLAUDE_COMPACT_WINDOW` (150,000),
+  which recaps at about 117,000: still some ten times what the OpenRouter
+  loop keeps. A recap replaces the session's older messages with a summary;
+  the stored transcript, `/memories` and live data are untouched.
 - *Every tool, no routing.* All tools for the operator's access level are
   offered at once as `mcp__shop__<name>` (bare names are aliased), with their
   own JSON schemas. No `load_context`, no keyword router.
@@ -753,6 +762,7 @@ CLAUDE_CODE_OAUTH_TOKEN=                      # Claude Code brain: from `claude 
 AGENT_CLAUDE_HOME=                            # Abby's folder (home/ + state/); default ~/.ascend-ab
 AGENT_CLAUDE_MAX_CONCURRENT=2                 # Claude Code turns at once (~1 GiB each)
 AGENT_CLAUDE_TURN_TIMEOUT_S=300               # longest one turn may run
+AGENT_CLAUDE_COMPACT_WINDOW=150000            # session size (tokens) at which it recaps itself; min 100000
 ```
 
 The `openai` package is gone; the provider is a streamed `fetch`.
