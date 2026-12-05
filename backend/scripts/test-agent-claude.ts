@@ -173,7 +173,7 @@ await check('folder: CLAUDE.md, docs, schema and source — and nothing secret',
   assert(home === claudeHomeDir(), 'built somewhere else');
   const md = fs.readFileSync(path.join(home, 'CLAUDE.md'), 'utf8');
   assert(/HOW THIS BUSINESS ACTUALLY WORKS/.test(md), 'CLAUDE.md has no business rules');
-  for (const f of ['knowledge/docs/assistant.md', 'knowledge/docs/whatsapp-agent.md', 'knowledge/docs/payments.md', 'knowledge/schema.prisma', 'knowledge/src/modules/ai-agent/registry.ts', 'knowledge/src/modules/orders']) {
+  for (const f of ['knowledge/docs/assistant.md', 'knowledge/docs/whatsapp-agent.md', 'knowledge/docs/payments.md', 'knowledge/schema.prisma', 'knowledge/src/modules/ai-agent/registry.ts', 'knowledge/src/modules/orders', 'knowledge/whatsapp-worker/worker.ts', 'knowledge/frontend/components/admin/assistant/ModelMenu.tsx', 'knowledge/frontend/app/admin']) {
     assert(fs.existsSync(path.join(home, f)), `${f} is missing`);
   }
   const all: string[] = [];
@@ -181,9 +181,11 @@ await check('folder: CLAUDE.md, docs, schema and source — and nothing secret',
     for (const e of fs.readdirSync(d, { withFileTypes: true })) (e.isDirectory() ? walk(path.join(d, e.name)) : all.push(path.join(d, e.name)));
   };
   walk(home);
-  const odd = all.filter((f) => !/\.(md|ts|prisma)$/.test(f) && path.basename(f) !== '.built');
+  const odd = all.filter((f) => !/\.(md|ts|tsx|prisma)$/.test(f) && path.basename(f) !== '.built');
   assert(!odd.length, `unexpected files: ${odd.slice(0, 3).join(', ')}`);
   assert(!all.some((f) => /\.env|secrets?\//i.test(path.relative(home, f))), 'an env or secrets file was copied');
+  assert(!all.some((f) => /whatsapp-session|node_modules|creds/i.test(path.relative(home, f))), 'a session or dependency file was copied');
+  assert(fs.readdirSync(path.join(home, 'knowledge', 'whatsapp-worker')).every((n) => n.endsWith('.ts')), 'something other than source is in whatsapp-worker/');
   const token = process.env.CLAUDE_CODE_OAUTH_TOKEN;
   const dbUrl = process.env.DATABASE_URL;
   for (const f of all) {

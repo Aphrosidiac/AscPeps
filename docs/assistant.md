@@ -661,9 +661,12 @@ any other (the three file readers appear as `Read` / `Grep` / `Glob` cards).
   (`AGENT_CLAUDE_HOME`), rebuilt from the running checkout whenever that
   changes: `CLAUDE.md` (the map, and the playbooks for every area from
   `domains.ts`), `knowledge/docs/` (this folder and the README),
-  `knowledge/schema.prisma`, `knowledge/src/` (the backend source). Only
-  `.md`, `.prisma` and `src/**/*.ts` are copied — no `.env`, no scripts, no
-  symlinks. "How does X work / why did you do that" is answered by reading.
+  `knowledge/schema.prisma`, `knowledge/src/` (the backend source),
+  `knowledge/whatsapp-worker/` (the worker's two files) and
+  `knowledge/frontend/` (`frontend/src`: the dashboard and the storefront).
+  Only `.md`, `.prisma`, `.ts` and `.tsx` are copied — no `.env`, no scripts,
+  no WhatsApp session, no symlinks. "How does X work / why did you do that /
+  where is that on the dashboard" is answered by reading.
 - *The prompt* is `claudeSystemPrompt()`: `staticSystemPrompt()` with the two
   lines about routed tools swapped. Core memory rides in the dynamic half of
   the system prompt (re-rendered each request); the live brief (who, channel,

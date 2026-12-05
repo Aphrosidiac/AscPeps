@@ -13,6 +13,8 @@ import { allPlaybooks } from '../domains.js';
 //     knowledge/docs/         the repo's docs/*.md and README.md
 //     knowledge/schema.prisma the database, as the system defines it
 //     knowledge/src/          the backend source
+//     knowledge/whatsapp-worker/  the process that holds the WhatsApp socket
+//     knowledge/frontend/     the dashboard and the storefront (frontend/src)
 //   <root>/state/             Claude Code's own config directory: the
 //                             sessions, one per chat (see claude-code.ts)
 //
@@ -25,8 +27,9 @@ import { allPlaybooks } from '../domains.js';
 // working directory and every parent of it; a folder inside a developer's
 // checkout would pick up whatever instructions that developer keeps above it.
 //
-// Nothing secret is copied: documentation, the schema and src/*.ts only. No
-// .env, no scripts, no secrets/ directory, and no symlinks are followed.
+// Nothing secret is copied: documentation, the schema and source files
+// (.ts/.tsx) only. No .env, no scripts, no secrets/ directory, no WhatsApp
+// session, and no symlinks are followed.
 
 export function claudeRoot(): string {
   return path.resolve(env.AGENT_CLAUDE_HOME?.trim() || path.join(os.homedir(), '.ascend-ab'));
@@ -58,7 +61,7 @@ function walk(dir: string, keep: (name: string) => boolean, out: string[] = []):
   }
   for (const e of entries) {
     // Regular files and directories only: a symlink could point anywhere.
-    if (e.name.startsWith('.') || e.isSymbolicLink()) continue;
+    if (e.name.startsWith('.') || e.name === 'node_modules' || e.isSymbolicLink()) continue;
     const full = path.join(dir, e.name);
     if (e.isDirectory()) walk(full, keep, out);
     else if (e.isFile() && keep(e.name)) out.push(full);
@@ -78,6 +81,14 @@ function sources(): Source[] {
   if (fs.existsSync(schema)) out.push({ from: schema, to: path.join('knowledge', 'schema.prisma') });
   const src = path.join(repo, 'backend', 'src');
   for (const f of walk(src, (n) => n.endsWith('.ts'))) out.push({ from: f, to: path.join('knowledge', 'src', path.relative(src, f)) });
+  // The worker: its two source files only — the WhatsApp session it logs in
+  // with lives beside it on the server and is never a .ts file.
+  const worker = path.join(repo, 'backend', 'whatsapp-worker');
+  for (const f of walk(worker, (n) => n.endsWith('.ts')).filter((f) => path.dirname(f) === worker)) out.push({ from: f, to: path.join('knowledge', 'whatsapp-worker', path.basename(f)) });
+  // The dashboard and the storefront, so "where is that on the screen" and
+  // "what does that page show" are answered from the page itself.
+  const web = path.join(repo, 'frontend', 'src');
+  for (const f of walk(web, (n) => n.endsWith('.ts') || n.endsWith('.tsx'))) out.push({ from: f, to: path.join('knowledge', 'frontend', path.relative(web, f)) });
   return out.sort((a, b) => a.to.localeCompare(b.to));
 }
 
@@ -105,6 +116,8 @@ This folder is yours. It is what you know about the system you run, and it is re
 ${docs.map((d) => `  - \`${d.name}\`${d.about ? ` — ${d.about}` : ''}`).join('\n')}
 - \`knowledge/schema.prisma\` — every table and column, with comments on what each means. Large: Grep for the model name, then Read around it.
 - \`knowledge/src/\` — the backend source. \`modules/<area>/\` holds each area's routes, controllers and services${modules.length ? ` (${modules.join(', ')})` : ''}; \`modules/ai-agent/\` is you — your tools are in \`modules/ai-agent/tools/\`, and reading a tool's code is the way to know exactly what it does and why it refused something.
+- \`knowledge/whatsapp-worker/\` — the separate process that holds the WhatsApp connection (pairing, reconnects, what reaches you from a chat and what does not).
+- \`knowledge/frontend/\` — the dashboard and the storefront. \`app/admin/<page>/\` is each dashboard page (what the operators see and click), \`components/admin/\` its parts, \`app/\` outside admin is the store customers use, \`lib/\` the calls each screen makes to the backend. When an operator asks where something is on the dashboard, what a screen shows, or why a button did what it did, read the page here and name the menu and the button as they are written on screen.
 
 ## How to use it
 
