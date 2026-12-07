@@ -61,17 +61,13 @@ const createOrderSchema = z.object({
   if (isOnlineMethod(data.paymentMethod) && !data.email) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['email'], message: 'Email is required for online payment' });
   }
-  // Cap total units per order — an unauthenticated checkout (especially
-  // WhatsApp, which needs no payment) must not be able to reserve the whole
-  // inventory in one request.
+  // Up to 100 of one item per order. There is no cap on the order's total
+  // units: Fakhrul removed the old 50-unit limit on 7 Dec 2026 (it split a
+  // 60-unit bulk order in two).
   // A Group Buy batch sets its own cap (maxUnitsPerOrder), checked with the batch.
   if (data.groupBuyId) return;
   if (data.items.some((i) => i.quantity > 100)) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['items'], message: 'Up to 100 of one item per order. Please contact us for bulk orders.' });
-  }
-  const totalQuantity = data.items.reduce((sum, i) => sum + i.quantity, 0);
-  if (totalQuantity > 50) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['items'], message: 'Order exceeds the maximum of 50 items. Please contact us for bulk orders.' });
   }
 });
 

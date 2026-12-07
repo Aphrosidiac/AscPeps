@@ -69,7 +69,7 @@ section sits under the hero strip.
 - Checkout: `createOrder` with `groupBuyId` → `resolveGroupBuyLines`
   (utils/group-buy.ts) checks window, items, minimums, maximums, order minimum and
   unit cap, and prices from tiers. Shipping = batch fee, or the store's rules.
-  The store's 50-unit / 100-per-item caps do not apply; the store's East Malaysia
+  The store's 100-per-item cap does not apply; the store's East Malaysia
   minimum does (checkout warns before the API refuses).
 - The admin refuses a product nobody could buy: a "most per order" below its
   minimum or first tier, or a minimum over the batch's unit limit (and the limit
